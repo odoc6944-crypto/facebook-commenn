@@ -1,11 +1,14 @@
+
 {
-  "name": "facebook-comment-dm",
+  "name": "facebook-commenn",
   "version": "1.0.0",
+  "description": "Commenn Messenger Facebook Automation",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
   },
   "dependencies": {
-    "express": "^4.21.2"
+    "express": "^4.21.2",
+    "dotenv": "^16.4.7"
   }
 }
