@@ -1,34 +1,346 @@
-<!doctype html>
+
+<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Facebook Comment-to-DM Starter</title>
-  <style>
-    body { font-family: Arial, sans-serif; margin: 0; background: #f3f6fb; color: #172033; }
-    main { max-width: 680px; margin: 40px auto; padding: 24px; background: white; border-radius: 14px; }
-    h1 { font-size: 26px; }
-    p { line-height: 1.55; }
-    .note { padding: 14px; background: #fff4d6; border-radius: 8px; }
-    code { background: #eef1f6; padding: 2px 5px; border-radius: 4px; }
-  </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#ffffff">
+<title>Commenn Messenger</title>
+<style>
+*{box-sizing:border-box}
+:root{
+ --blue:#1877f2;--bg:#f5f7fb;--white:#fff;
+ --text:#172033;--muted:#788397;--line:#e9edf3;
+ --green:#16a36a;
+}
+body{margin:0;font-family:Arial,sans-serif;background:var(--bg);color:var(--text)}
+button{cursor:pointer;font-family:inherit}
+.app{display:flex;min-height:100vh}
+.sidebar{
+ width:245px;background:white;border-right:1px solid var(--line);
+ padding:24px 16px;position:fixed;top:0;bottom:0;left:0;
+ display:flex;flex-direction:column;z-index:5
+}
+.logo{font-size:22px;font-weight:800;color:var(--blue);padding:8px 12px 30px}
+.logo span{color:#172033}
+.nav-label{font-size:11px;color:#9aa3b2;font-weight:bold;padding:12px}
+.nav button{
+ width:100%;border:0;background:transparent;text-align:left;
+ padding:13px 14px;border-radius:9px;margin:3px 0;
+ color:#667085;font-size:14px;font-weight:600
+}
+.nav button.active,.nav button:hover{background:#edf4ff;color:var(--blue)}
+.sidebar-bottom{margin-top:auto;padding:12px}
+.plan{background:#f0f5ff;padding:16px;border-radius:12px;font-size:13px}
+.plan button{background:var(--blue);color:white;border:0;border-radius:7px;padding:10px;margin-top:12px;width:100%;font-weight:bold}
+.main{margin-left:245px;width:calc(100% - 245px)}
+.topbar{
+ height:70px;background:white;border-bottom:1px solid var(--line);
+ display:flex;align-items:center;justify-content:space-between;padding:0 30px
+}
+.topbar strong{font-size:15px}
+.profile{background:#e8f1ff;color:var(--blue);padding:10px 13px;border-radius:50%;font-weight:bold}
+.content{padding:30px;max-width:1250px;margin:auto}
+.welcome{display:flex;justify-content:space-between;align-items:center;gap:15px;flex-wrap:wrap}
+h1{font-size:25px;margin:0 0 8px}
+.sub{color:var(--muted);font-size:14px}
+.primary{background:var(--blue);color:white;border:0;border-radius:9px;padding:12px 18px;font-weight:bold}
+.secondary{background:white;color:var(--text);border:1px solid var(--line);border-radius:9px;padding:11px 15px;font-weight:bold}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-top:25px}
+.card{background:white;border:1px solid var(--line);border-radius:13px;padding:20px}
+.stat-title{font-size:13px;color:var(--muted)}
+.stat-number{font-size:28px;font-weight:800;margin:13px 0 5px}
+.stat-foot{font-size:12px;color:var(--muted)}
+.section{margin-top:26px}
+.section-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}
+.section-head h2{font-size:17px;margin:0}
+.two{display:grid;grid-template-columns:1.2fr .8fr;gap:17px}
+.connect-box{display:flex;align-items:center;justify-content:space-between;gap:15px}
+.fb-icon{width:46px;height:46px;border-radius:12px;background:#eaf2ff;color:#1877f2;display:grid;place-items:center;font-size:27px;font-weight:bold}
+.status{font-size:12px;color:#d18b19;background:#fff6df;padding:6px 10px;border-radius:20px}
+.status.green{color:var(--green);background:#e7f8ef}
+.feature{display:flex;gap:14px;align-items:flex-start;margin:17px 0}
+.feature-icon{width:38px;height:38px;border-radius:10px;background:#edf4ff;display:grid;place-items:center;font-size:19px}
+.feature b{font-size:14px}
+.feature p{font-size:12px;color:var(--muted);margin:6px 0}
+.activity{border-top:1px solid var(--line);padding:16px 0;font-size:13px;color:var(--muted)}
+.page{display:none}
+.page.active{display:block}
+input,textarea,select{width:100%;padding:13px;border:1px solid var(--line);border-radius:8px;font:14px Arial;margin:8px 0 15px}
+textarea{min-height:110px;resize:vertical}
+label{font-size:13px;font-weight:bold}
+.empty{text-align:center;padding:35px 10px;color:var(--muted)}
+.mobile-menu{display:none;background:white;border:0;font-size:22px}
+.notice{padding:14px;background:#fff6df;color:#8b6410;border-radius:9px;font-size:13px;line-height:1.6;margin-top:18px}
+@media(max-width:900px){
+ .grid{grid-template-columns:repeat(2,1fr)}
+ .two{grid-template-columns:1fr}
+}
+@media(max-width:650px){
+ .sidebar{display:none}
+ .sidebar.open{display:flex;width:245px;box-shadow:5px 0 25px #0002}
+ .main{margin-left:0;width:100%}
+ .mobile-menu{display:block}
+ .topbar{padding:0 15px}
+ .content{padding:20px 15px}
+ .grid{gap:10px}
+ .card{padding:15px}
+ .stat-number{font-size:23px}
+}
+</style>
 </head>
 <body>
-  <main>
-    <h1>Facebook Comment-to-DM</h1>
-    <p>Your website starter is online. This page is the control-panel placeholder.</p>
-    <p>Server status: <strong id="status">Checking…</strong></p>
-    <div class="note">
-      <strong>Important:</strong> Automatic Facebook messaging is not active yet.
-      It needs a Meta developer app, Facebook Page permissions, webhook setup,
-      and approval/authorization under Meta's rules.
+
+<div class="app">
+
+<aside class="sidebar" id="sidebar">
+ <div class="logo">Commenn<span> Messenger</span></div>
+ <div class="nav-label">WORKSPACE</div>
+ <div class="nav">
+  <button class="active" onclick="showPage('dashboard',this)">▦ Overview</button>
+  <button onclick="showPage('pages',this)">f Facebook Pages</button>
+  <button onclick="showPage('automation',this)">⚡ Automations</button>
+  <button onclick="showPage('inbox',this)">✉ Inbox</button>
+  <button onclick="showPage('subscribers',this)">♙ Subscribers</button>
+  <button onclick="showPage('broadcast',this)">◉ Broadcast</button>
+ </div>
+ <div class="nav-label">ACCOUNT</div>
+ <div class="nav">
+  <button onclick="showPage('billing',this)">▤ Subscription</button>
+  <button onclick="showPage('settings',this)">⚙ Settings</button>
+ </div>
+ <div class="sidebar-bottom">
+  <div class="plan">
+   <b>Free workspace</b>
+   <p style="color:#788397">Upgrade to unlock more features.</p>
+   <button onclick="showPage('billing')">View plans</button>
+  </div>
+ </div>
+</aside>
+
+<main class="main">
+ <header class="topbar">
+  <div style="display:flex;align-items:center;gap:13px">
+   <button class="mobile-menu" onclick="document.getElementById('sidebar').classList.toggle('open')">☰</button>
+   <strong>Commenn Messenger</strong>
+  </div>
+  <div class="profile">C</div>
+ </header>
+
+ <div class="content">
+
+ <!-- DASHBOARD -->
+ <section class="page active" id="dashboard">
+  <div class="welcome">
+   <div>
+    <h1>Welcome to Commenn Messenger 👋</h1>
+    <div class="sub">Manage your Facebook messaging automation.</div>
+   </div>
+   <button class="primary" onclick="showPage('pages')">+ Connect Facebook</button>
+  </div>
+
+  <div class="grid">
+   <div class="card">
+    <div class="stat-title">Connected Pages</div>
+    <div class="stat-number" id="pageCount">0</div>
+    <div class="stat-foot">Facebook Pages</div>
+   </div>
+   <div class="card">
+    <div class="stat-title">Subscribers</div>
+    <div class="stat-number">0</div>
+    <div class="stat-foot">Total subscribers</div>
+   </div>
+   <div class="card">
+    <div class="stat-title">Automations</div>
+    <div class="stat-number">0</div>
+    <div class="stat-foot">Active workflows</div>
+   </div>
+   <div class="card">
+    <div class="stat-title">Messages sent</div>
+    <div class="stat-number">0</div>
+    <div class="stat-foot">Total messages</div>
+   </div>
+  </div>
+
+  <div class="section two">
+   <div class="card">
+    <div class="section-head"><h2>Facebook connection</h2><span class="status">Not connected</span></div>
+    <div class="connect-box">
+     <div style="display:flex;gap:13px;align-items:center">
+      <div class="fb-icon">f</div>
+      <div><b>Facebook Messenger</b><p class="sub">Connect your Facebook Page</p></div>
+     </div>
+     <button class="primary" onclick="showPage('pages')">Connect</button>
     </div>
-  </main>
-  <script>
-    fetch("/health")
-      .then(r => r.json())
-      .then(data => document.getElementById("status").textContent = data.ok ? "Online" : "Not ready")
-      .catch(() => document.getElementById("status").textContent = "Not connected");
-  </script>
+    <div class="notice">Facebook automation requires Meta authorization, approved permissions, a secure backend and webhook configuration.</div>
+   </div>
+   <div class="card">
+    <h2 style="font-size:17px">Quick start</h2>
+    <div class="feature"><div class="feature-icon">f</div><div><b>Connect a Page</b><p>Authorize your Facebook Page.</p></div></div>
+    <div class="feature"><div class="feature-icon">⚡</div><div><b>Create automation</b><p>Set up comment-to-DM rules.</p></div></div>
+    <div class="feature"><div class="feature-icon">✉</div><div><b>Manage messages</b><p>Manage customer conversations.</p></div></div>
+   </div>
+  </div>
+
+  <div class="section card">
+   <div class="section-head"><h2>Recent activity</h2></div>
+   <div class="empty">No activity yet. Connect your Facebook Page to get started.</div>
+  </div>
+ </section>
+
+ <!-- FACEBOOK PAGES -->
+ <section class="page" id="pages">
+  <h1>Facebook Pages</h1>
+  <p class="sub">Connect and manage your Facebook business Pages.</p>
+  <div class="section card">
+   <div class="connect-box">
+    <div style="display:flex;gap:13px;align-items:center">
+     <div class="fb-icon">f</div>
+     <div><b>Facebook Page connection</b><p class="sub">Secure Meta authorization</p></div>
+    </div>
+    <span class="status">Not connected</span>
+   </div>
+   <button class="primary" style="margin-top:20px" onclick="connectFacebook()">Continue with Facebook</button>
+   <div class="notice" id="fbNotice">Facebook login will be enabled after the Meta app and backend OAuth routes are configured.</div>
+  </div>
+  <div class="section card">
+   <h2 style="font-size:17px">Your connected Pages</h2>
+   <div class="empty">No Facebook Pages connected yet.</div>
+  </div>
+ </section>
+
+ <!-- AUTOMATION -->
+ <section class="page" id="automation">
+  <h1>Automations</h1>
+  <p class="sub">Create automatic messaging workflows for your customers.</p>
+  <div class="section grid" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr))">
+   <div class="card">
+    <div class="feature-icon">💬</div>
+    <h3>Comment to DM</h3>
+    <p class="sub">Send a private message when someone comments on your post.</p>
+    <button class="secondary" onclick="alert('Connect the Facebook Page and configure the webhook first.')">Configure</button>
+   </div>
+   <div class="card">
+    <div class="feature-icon">👋</div>
+    <h3>Welcome message</h3>
+    <p class="sub">Welcome customers who start a Messenger conversation.</p>
+    <button class="secondary" onclick="alert('Backend integration required.')">Configure</button>
+   </div>
+   <div class="card">
+    <div class="feature-icon">🤖</div>
+    <h3>Automatic replies</h3>
+    <p class="sub">Set up automatic responses to customer messages.</p>
+    <button class="secondary" onclick="alert('Backend integration required.')">Configure</button>
+   </div>
+  </div>
+  <div class="section card">
+   <h2 style="font-size:17px">Automation status</h2>
+   <div class="empty">No active automations. Connect a Facebook Page to begin.</div>
+  </div>
+ </section>
+
+ <!-- INBOX -->
+ <section class="page" id="inbox">
+  <h1>Messenger Inbox</h1>
+  <p class="sub">Manage your customer conversations.</p>
+  <div class="section card">
+   <div class="empty">✉<h3>No conversations yet</h3>Customer messages will appear here after Messenger integration is configured.</div>
+  </div>
+ </section>
+
+ <!-- SUBSCRIBERS -->
+ <section class="page" id="subscribers">
+  <h1>Subscribers</h1>
+  <p class="sub">Manage people who interact with your Facebook Page.</p>
+  <div class="section card">
+   <div class="empty">No subscribers available yet.</div>
+  </div>
+ </section>
+
+ <!-- BROADCAST -->
+ <section class="page" id="broadcast">
+  <h1>Broadcast campaigns</h1>
+  <p class="sub">Prepare messaging campaigns for eligible recipients.</p>
+  <div class="section card">
+   <label>Campaign name</label>
+   <input placeholder="Enter campaign name">
+   <label>Message</label>
+   <textarea placeholder="Write your message here..."></textarea>
+   <button class="primary" onclick="alert('Broadcast sending requires connected Pages, backend integration and Meta messaging policy compliance.')">Save campaign</button>
+   <div class="notice">Messages must comply with Meta's messaging rules, including applicable messaging windows and permissions.</div>
+  </div>
+ </section>
+
+ <!-- BILLING -->
+ <section class="page" id="billing">
+  <h1>Subscription plans</h1>
+  <p class="sub">Choose a plan for your business.</p>
+  <div class="section grid" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr))">
+   <div class="card">
+    <h2>Free</h2><div class="stat-number">₦0</div>
+    <p class="sub">Explore the dashboard.</p>
+    <button class="secondary">Current plan</button>
+   </div>
+   <div class="card">
+    <h2>Starter</h2><div class="stat-number">₦5,000</div>
+    <p class="sub">Monthly subscription</p>
+    <p>✓ Page management</p><p>✓ Basic automation</p>
+    <button class="primary" onclick="alert('Payment gateway integration is required before subscriptions can be activated.')">Choose Starter</button>
+   </div>
+   <div class="card">
+    <h2>Business</h2><div class="stat-number">₦10,000</div>
+    <p class="sub">Monthly subscription</p>
+    <p>✓ Advanced automation</p><p>✓ Multiple Pages</p>
+    <button class="primary" onclick="alert('Payment gateway integration is required before subscriptions can be activated.')">Choose Business</button>
+   </div>
+  </div>
+ </section>
+
+ <!-- SETTINGS -->
+ <section class="page" id="settings">
+  <h1>Settings</h1>
+  <p class="sub">Manage your workspace settings.</p>
+  <div class="section card">
+   <label>Workspace name</label>
+   <input value="Commenn Messenger">
+   <label>Contact email</label>
+   <input type="email" placeholder="Your email address">
+   <button class="primary" onclick="alert('Workspace settings interface is ready. Server-side saving needs to be connected.')">Save settings</button>
+  </div>
+ </section>
+
+ </div>
+</main>
+</div>
+
+<script>
+function showPage(name,button){
+ document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
+ const page=document.getElementById(name);
+ if(page)page.classList.add('active');
+ document.querySelectorAll('.nav button').forEach(b=>b.classList.remove('active'));
+ if(button)button.classList.add('active');
+ document.getElementById('sidebar').classList.remove('open');
+ window.scrollTo(0,0);
+}
+
+function connectFacebook(){
+ document.getElementById('fbNotice').textContent=
+ 'Meta authorization is not configured yet. We must connect your developer app and backend before Facebook login can work.';
+}
+
+// Check backend status. GitHub Pages and the API server
+// are separate, so configure the API address when available.
+const API_URL = "";
+
+if(API_URL){
+ fetch(API_URL + "/health")
+ .then(r=>r.json())
+ .then(data=>{
+  console.log("Server status:",data);
+ })
+ .catch(()=>console.log("Backend not connected"));
+}
+</script>
 </body>
 </html>
