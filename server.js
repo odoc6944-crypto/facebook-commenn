@@ -1,4 +1,3 @@
-
 require("dotenv").config();
 
 const express = require("express");
@@ -8,6 +7,7 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 const GRAPH_VERSION = process.env.GRAPH_API_VERSION || "v27.0";
+
 const FRONTEND_URL =
   "https://odoc6944-crypto.github.io/facebook-commenn/";
 
@@ -15,7 +15,7 @@ const REDIRECT_URI =
   process.env.FACEBOOK_REDIRECT_URI ||
   "https://facebook-commenni.onrender.com/auth/facebook/callback";
 
-// Temporary storage. Connections are lost if Render restarts.
+// Temporary storage
 const loginStates = new Map();
 const connectedPages = new Map();
 
@@ -74,8 +74,9 @@ app.get("/api/health", (req, res) => {
 // START FACEBOOK LOGIN
 app.get("/auth/facebook", (req, res) => {
   const appId = process.env.META_APP_ID;
+  const appSecret = process.env.META_APP_SECRET;
 
-  if (!appId || !process.env.META_APP_SECRET) {
+  if (!appId || !appSecret) {
     return res.status(500).send(
       "Facebook login is not configured. Check Render environment variables."
     );
@@ -89,8 +90,7 @@ app.get("/auth/facebook", (req, res) => {
     "pages_show_list",
     "pages_read_engagement",
     "pages_manage_metadata",
-    "pages_messaging",
-    "pages_manage_engagement"
+    "pages_messaging"
   ].join(",");
 
   const loginUrl = new URL(
@@ -156,6 +156,7 @@ app.get("/auth/facebook/callback", async (req, res) => {
       "fields",
       "id,name,access_token,tasks"
     );
+
     pagesUrl.searchParams.set("access_token", tokenData.access_token);
 
     const pagesResponse = await fetch(pagesUrl);
