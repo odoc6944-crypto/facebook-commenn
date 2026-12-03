@@ -5,8 +5,20 @@ const express = require("express");
 const crypto = require("crypto");
 
 const app = express();
+const PORT = process.env.PORT || 3000;
 
-// JSON BODY AND RAW BODY FOR META SIGNATURE
+const GRAPH_VERSION = process.env.GRAPH_API_VERSION || "v27.0";
+const FRONTEND_URL =
+  "https://odoc6944-crypto.github.io/facebook-commenn/";
+
+const REDIRECT_URI =
+  process.env.FACEBOOK_REDIRECT_URI ||
+  "https://facebook-commenni.onrender.com/auth/facebook/callback";
+
+// Temporary storage. Connections are lost if Render restarts.
+const loginStates = new Map();
+const connectedPages = new Map();
+
 app.use(express.json({
   limit: "5mb",
   verify: (req, res, buf) => {
@@ -14,46 +26,22 @@ app.use(express.json({
   }
 }));
 
-// CORS: ALLOW YOUR GITHUB PAGES WEBSITE
+// CORS
 app.use((req, res, next) => {
-  const allowedOrigin =
-    "https://odoc6944-crypto.github.io";
-
+  const allowedOrigin = "https://odoc6944-crypto.github.io";
   const origin = req.headers.origin;
 
   if (!origin || origin === allowedOrigin) {
-    res.setHeader(
-      "Access-Control-Allow-Origin",
-      allowedOrigin
-    );
+    res.setHeader("Access-Control-Allow-Origin", allowedOrigin);
   }
 
-  res.setHeader(
-    "Access-Control-Allow-Methods",
-    "GET, POST, OPTIONS"
-  );
+  res.setHeader("Vary", "Origin");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
 
-  res.setHeader(
-    "Access-Control-Allow-Headers",
-    "Content-Type"
-  );
-
-  if (req.method === "OPTIONS") {
-    return res.sendStatus(204);
-  }
-
+  if (req.method === "OPTIONS") return res.sendStatus(204);
   next();
 });
-
-// HEALTH CHECK HANDLER
-function healthCheck(req, res) {
-  res.json({
-    ok: true,
-    status: "online",
-    app: "Commenn Messenger",
-    server: "running"
-  });
-}
 
 // HOME
 app.get("/", (req, res) => {
@@ -64,13 +52,195 @@ app.get("/", (req, res) => {
   });
 });
 
-// HEALTH CHECK ROUTES
-app.get("/health", healthCheck);
-app.get("/api/health", healthCheck);
+// HEALTH
+app.get("/health", (req, res) => {
+  res.json({
+    ok: true,
+    status: "online",
+    app: "Commenn Messenger",
+    server: "running"
+  });
+});
 
-// VERIFY META WEBHOOK
+app.get("/api/health", (req, res) => {
+  res.json({
+    ok: true,
+    status: "online",
+    app: "Commenn Messenger",
+    server: "running"
+  });
+});
+
+// START FACEBOOK LOGIN
+app.get("/auth/facebook", (req, res) => {
+  const appId = process.env.META_APP_ID;
+
+  if (!appId || !process.env.META_APP_SECRET) {
+    return res.status(500).send(
+      "Facebook login is not configured. Check Render environment variables."
+    );
+  }
+
+  const state = crypto.randomBytes(24).toString("hex");
+  loginStates.set(state, Date.now());
+
+  const permissions = [
+    "public_profile",
+    "pages_show_list",
+    "pages_read_engagement",
+    "pages_manage_metadata",
+    "pages_messaging",
+    "pages_manage_engagement"
+  ].join(",");
+
+  const loginUrl = new URL(
+    `https://www.facebook.com/${GRAPH_VERSION}/dialog/oauth`
+  );
+
+  loginUrl.searchParams.set("client_id", appId);
+  loginUrl.searchParams.set("redirect_uri", REDIRECT_URI);
+  loginUrl.searchParams.set("state", state);
+  loginUrl.searchParams.set("scope", permissions);
+  loginUrl.searchParams.set("response_type", "code");
+
+  res.redirect(loginUrl.toString());
+});
+
+// FACEBOOK LOGIN CALLBACK
+app.get("/auth/facebook/callback", async (req, res) => {
+  const { code, state, error } = req.query;
+
+  if (error) {
+    return res.redirect(
+      FRONTEND_URL + "?facebook_error=" +
+      encodeURIComponent(String(error))
+    );
+  }
+
+  if (!code || !state || !loginStates.has(state)) {
+    return res.status(400).send(
+      "Login failed. Please return to Commenn Messenger and try again."
+    );
+  }
+
+  const stateTime = loginStates.get(state);
+  loginStates.delete(state);
+
+  if (Date.now() - stateTime > 10 * 60 * 1000) {
+    return res.status(400).send("Login expired. Please try again.");
+  }
+
+  try {
+    const tokenUrl = new URL(
+      `https://graph.facebook.com/${GRAPH_VERSION}/oauth/access_token`
+    );
+
+    tokenUrl.searchParams.set("client_id", process.env.META_APP_ID);
+    tokenUrl.searchParams.set("client_secret", process.env.META_APP_SECRET);
+    tokenUrl.searchParams.set("redirect_uri", REDIRECT_URI);
+    tokenUrl.searchParams.set("code", code);
+
+    const tokenResponse = await fetch(tokenUrl);
+    const tokenData = await tokenResponse.json();
+
+    if (!tokenResponse.ok || !tokenData.access_token) {
+      console.error("Token exchange failed:", tokenData);
+      return res.status(400).send("Facebook authorization failed.");
+    }
+
+    const pagesUrl = new URL(
+      `https://graph.facebook.com/${GRAPH_VERSION}/me/accounts`
+    );
+
+    pagesUrl.searchParams.set(
+      "fields",
+      "id,name,access_token,tasks"
+    );
+    pagesUrl.searchParams.set("access_token", tokenData.access_token);
+
+    const pagesResponse = await fetch(pagesUrl);
+    const pagesData = await pagesResponse.json();
+
+    if (!pagesResponse.ok) {
+      console.error("Page list error:", pagesData);
+      return res.status(400).send(
+        "Login succeeded, but Facebook could not return your Pages. Check permissions."
+      );
+    }
+
+    for (const page of pagesData.data || []) {
+      if (!page.id || !page.access_token) continue;
+
+      connectedPages.set(String(page.id), {
+        id: String(page.id),
+        name: page.name || "Facebook Page",
+        accessToken: page.access_token
+      });
+
+      const subscribeUrl =
+        `https://graph.facebook.com/${GRAPH_VERSION}/${page.id}/subscribed_apps`;
+
+      const subscribeBody = new URLSearchParams({
+        subscribed_fields: "feed",
+        access_token: page.access_token
+      });
+
+      const subscribeResponse = await fetch(subscribeUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded"
+        },
+        body: subscribeBody
+      });
+
+      const subscribeResult = await subscribeResponse.json();
+
+      if (!subscribeResponse.ok) {
+        console.error("Webhook subscription error:", subscribeResult);
+      } else {
+        console.log("Page webhook subscribed:", page.name);
+      }
+    }
+
+    console.log("Facebook Pages found:", pagesData.data?.length || 0);
+
+    res.redirect(FRONTEND_URL + "?facebook_connected=1");
+
+  } catch (error) {
+    console.error("Facebook callback error:", error.message);
+    res.status(500).send("Facebook connection failed. Please try again.");
+  }
+});
+
+// GET CONNECTED PAGES
+app.get("/api/pages", (req, res) => {
+  const pages = Array.from(connectedPages.values()).map(page => ({
+    id: page.id,
+    name: page.name
+  }));
+
+  res.json({ ok: true, pages });
+});
+
+// DISCONNECT PAGE
+app.post("/api/pages/:pageId/disconnect", (req, res) => {
+  const pageId = String(req.params.pageId);
+
+  if (!connectedPages.has(pageId)) {
+    return res.status(404).json({
+      ok: false,
+      error: "Page not found"
+    });
+  }
+
+  connectedPages.delete(pageId);
+
+  res.json({ ok: true, message: "Page disconnected" });
+});
+
+// META WEBHOOK VERIFICATION
 app.get("/webhook", (req, res) => {
-  const VERIFY_TOKEN = process.env.VERIFY_TOKEN;
+  const verifyToken = process.env.VERIFY_TOKEN;
 
   const mode = req.query["hub.mode"];
   const token = req.query["hub.verify_token"];
@@ -78,28 +248,22 @@ app.get("/webhook", (req, res) => {
 
   if (
     mode === "subscribe" &&
-    VERIFY_TOKEN &&
-    token === VERIFY_TOKEN
+    verifyToken &&
+    token === verifyToken
   ) {
     console.log("Meta webhook verified");
     return res.status(200).send(challenge);
   }
 
-  return res.sendStatus(403);
+  res.sendStatus(403);
 });
 
 // VERIFY META SIGNATURE
 function verifySignature(req) {
   const appSecret = process.env.META_APP_SECRET;
+  const signature = req.headers["x-hub-signature-256"];
 
-  if (!appSecret) {
-    return process.env.NODE_ENV !== "production";
-  }
-
-  const signature =
-    req.headers["x-hub-signature-256"];
-
-  if (!signature || !req.rawBody) {
+  if (!appSecret || !signature || !req.rawBody) {
     return false;
   }
 
@@ -115,27 +279,25 @@ function verifySignature(req) {
 
   return (
     receivedBuffer.length === expectedBuffer.length &&
-    crypto.timingSafeEqual(
-      receivedBuffer,
-      expectedBuffer
-    )
+    crypto.timingSafeEqual(receivedBuffer, expectedBuffer)
   );
 }
 
-// SEND FACEBOOK COMMENT PRIVATE REPLY
-async function sendPrivateReply(commentId, message) {
-  const token = process.env.PAGE_ACCESS_TOKEN;
-  const version = process.env.GRAPH_API_VERSION;
+// SEND PRIVATE COMMENT REPLY
+async function sendPrivateReply(pageId, commentId, message) {
+  const page = connectedPages.get(String(pageId));
 
-  if (!token || !version) {
-    console.log(
-      "Facebook API credentials not configured"
-    );
+  const token =
+    page?.accessToken ||
+    process.env.PAGE_ACCESS_TOKEN;
+
+  if (!token) {
+    console.log("No Page access token available:", pageId);
     return;
   }
 
   const url =
-    `https://graph.facebook.com/${version}/${commentId}/private_replies`;
+    `https://graph.facebook.com/${GRAPH_VERSION}/${commentId}/private_replies`;
 
   const body = new URLSearchParams({
     message,
@@ -153,21 +315,16 @@ async function sendPrivateReply(commentId, message) {
   const result = await response.json();
 
   if (!response.ok) {
-    console.error(
-      "Facebook reply failed:",
-      result
-    );
+    console.error("Private reply failed:", result);
     return;
   }
 
-  console.log("Private reply sent successfully");
+  console.log("Private reply sent:", commentId);
 }
 
 // PROCESS FACEBOOK EVENTS
 async function processWebhook(data) {
-  if (!data || data.object !== "page") {
-    return;
-  }
+  if (!data || data.object !== "page") return;
 
   for (const entry of data.entry || []) {
     for (const change of entry.changes || []) {
@@ -179,20 +336,14 @@ async function processWebhook(data) {
         value.verb === "add"
       ) {
         const commentId = value.comment_id;
+        const pageId = entry.id;
 
-        if (!commentId) continue;
+        if (!commentId || !pageId) continue;
 
-        console.log(
-          "New Facebook comment:",
-          commentId
-        );
+        console.log("New Facebook comment:", commentId);
 
-        if (
-          process.env.AUTO_REPLY_ENABLED !== "true"
-        ) {
-          console.log(
-            "Automatic replies are currently disabled"
-          );
+        if (process.env.AUTO_REPLY_ENABLED !== "true") {
+          console.log("Automatic replies are disabled.");
           continue;
         }
 
@@ -200,32 +351,24 @@ async function processWebhook(data) {
           process.env.AUTO_REPLY_MESSAGE ||
           "Hello! Thank you for commenting. How can we help you?";
 
-        await sendPrivateReply(
-          commentId,
-          message
-        );
+        await sendPrivateReply(pageId, commentId, message);
       }
     }
   }
 }
 
-// RECEIVE META WEBHOOK EVENTS
+// RECEIVE WEBHOOK EVENTS
 app.post("/webhook", (req, res) => {
   if (!verifySignature(req)) {
     console.log("Invalid webhook signature");
     return res.sendStatus(403);
   }
 
-  // RESPOND IMMEDIATELY TO META
   res.sendStatus(200);
 
-  // PROCESS EVENT AFTER RESPONSE
   setImmediate(() => {
     processWebhook(req.body).catch(error => {
-      console.error(
-        "Webhook processing error:",
-        error.message
-      );
+      console.error("Webhook error:", error.message);
     });
   });
 });
@@ -234,9 +377,7 @@ app.post("/webhook", (req, res) => {
 app.use((err, req, res, next) => {
   console.error("Server error:", err.message);
 
-  if (res.headersSent) {
-    return next(err);
-  }
+  if (res.headersSent) return next(err);
 
   res.status(500).json({
     ok: false,
@@ -245,10 +386,6 @@ app.use((err, req, res, next) => {
 });
 
 // START SERVER
-const PORT = process.env.PORT || 3000;
-
 app.listen(PORT, () => {
-  console.log(
-    `Commenn Messenger running on port ${PORT}`
-  );
+  console.log(`Commenn Messenger running on port ${PORT}`);
 });
