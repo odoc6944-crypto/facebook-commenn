@@ -6,13 +6,15 @@ const crypto = require("crypto");
 
 const app = express();
 
+// JSON BODY AND RAW BODY FOR META SIGNATURE
 app.use(express.json({
+  limit: "5mb",
   verify: (req, res, buf) => {
     req.rawBody = buf;
   }
 }));
 
-// CORS: allow your GitHub Pages website
+// CORS: ALLOW YOUR GITHUB PAGES WEBSITE
 app.use((req, res, next) => {
   const allowedOrigin =
     "https://odoc6944-crypto.github.io";
@@ -20,7 +22,10 @@ app.use((req, res, next) => {
   const origin = req.headers.origin;
 
   if (!origin || origin === allowedOrigin) {
-    res.setHeader("Access-Control-Allow-Origin", allowedOrigin);
+    res.setHeader(
+      "Access-Control-Allow-Origin",
+      allowedOrigin
+    );
   }
 
   res.setHeader(
@@ -40,6 +45,16 @@ app.use((req, res, next) => {
   next();
 });
 
+// HEALTH CHECK HANDLER
+function healthCheck(req, res) {
+  res.json({
+    ok: true,
+    status: "online",
+    app: "Commenn Messenger",
+    server: "running"
+  });
+}
+
 // HOME
 app.get("/", (req, res) => {
   res.json({
@@ -49,14 +64,9 @@ app.get("/", (req, res) => {
   });
 });
 
-// HEALTH CHECK
-app.get("/health", (req, res) => {
-  res.json({
-    ok: true,
-    app: "Commenn Messenger",
-    server: "online"
-  });
-});
+// HEALTH CHECK ROUTES
+app.get("/health", healthCheck);
+app.get("/api/health", healthCheck);
 
 // VERIFY META WEBHOOK
 app.get("/webhook", (req, res) => {
@@ -86,9 +96,12 @@ function verifySignature(req) {
     return process.env.NODE_ENV !== "production";
   }
 
-  const signature = req.headers["x-hub-signature-256"];
+  const signature =
+    req.headers["x-hub-signature-256"];
 
-  if (!signature || !req.rawBody) return false;
+  if (!signature || !req.rawBody) {
+    return false;
+  }
 
   const expected =
     "sha256=" +
@@ -102,7 +115,10 @@ function verifySignature(req) {
 
   return (
     receivedBuffer.length === expectedBuffer.length &&
-    crypto.timingSafeEqual(receivedBuffer, expectedBuffer)
+    crypto.timingSafeEqual(
+      receivedBuffer,
+      expectedBuffer
+    )
   );
 }
 
@@ -112,7 +128,9 @@ async function sendPrivateReply(commentId, message) {
   const version = process.env.GRAPH_API_VERSION;
 
   if (!token || !version) {
-    console.log("Facebook API credentials not configured");
+    console.log(
+      "Facebook API credentials not configured"
+    );
     return;
   }
 
@@ -135,7 +153,10 @@ async function sendPrivateReply(commentId, message) {
   const result = await response.json();
 
   if (!response.ok) {
-    console.error("Facebook reply failed:", result);
+    console.error(
+      "Facebook reply failed:",
+      result
+    );
     return;
   }
 
@@ -144,13 +165,14 @@ async function sendPrivateReply(commentId, message) {
 
 // PROCESS FACEBOOK EVENTS
 async function processWebhook(data) {
-  if (!data || data.object !== "page") return;
+  if (!data || data.object !== "page") {
+    return;
+  }
 
   for (const entry of data.entry || []) {
     for (const change of entry.changes || []) {
       const value = change.value || {};
 
-      // Only process newly added comments
       if (
         change.field === "feed" &&
         value.item === "comment" &&
@@ -160,10 +182,17 @@ async function processWebhook(data) {
 
         if (!commentId) continue;
 
-        console.log("New Facebook comment:", commentId);
+        console.log(
+          "New Facebook comment:",
+          commentId
+        );
 
-        if (process.env.AUTO_REPLY_ENABLED !== "true") {
-          console.log("Automatic replies are currently disabled");
+        if (
+          process.env.AUTO_REPLY_ENABLED !== "true"
+        ) {
+          console.log(
+            "Automatic replies are currently disabled"
+          );
           continue;
         }
 
@@ -171,7 +200,10 @@ async function processWebhook(data) {
           process.env.AUTO_REPLY_MESSAGE ||
           "Hello! Thank you for commenting. How can we help you?";
 
-        await sendPrivateReply(commentId, message);
+        await sendPrivateReply(
+          commentId,
+          message
+        );
       }
     }
   }
@@ -184,14 +216,31 @@ app.post("/webhook", (req, res) => {
     return res.sendStatus(403);
   }
 
-  // Respond immediately to Meta
+  // RESPOND IMMEDIATELY TO META
   res.sendStatus(200);
 
-  // Process event after responding
+  // PROCESS EVENT AFTER RESPONSE
   setImmediate(() => {
     processWebhook(req.body).catch(error => {
-      console.error("Webhook processing error:", error.message);
+      console.error(
+        "Webhook processing error:",
+        error.message
+      );
     });
+  });
+});
+
+// ERROR HANDLER
+app.use((err, req, res, next) => {
+  console.error("Server error:", err.message);
+
+  if (res.headersSent) {
+    return next(err);
+  }
+
+  res.status(500).json({
+    ok: false,
+    error: "Internal server error"
   });
 });
 
