@@ -64,6 +64,7 @@ label{font-size:13px;font-weight:bold}
 .rule-top{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 .rule-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 .small{font-size:12px;color:var(--muted)}
+button:disabled{opacity:.6;cursor:not-allowed}
 @media(max-width:900px){.grid{grid-template-columns:repeat(2,1fr)}.two{grid-template-columns:1fr}}
 @media(max-width:650px){
 .sidebar{display:none}.sidebar.open{display:flex;width:245px;box-shadow:5px 0 25px #0002}
@@ -221,7 +222,8 @@ let connectedPages=[];
 
 function showPage(name,button){
  document.querySelectorAll(".page").forEach(p=>p.classList.remove("active"));
- const page=document.getElementById(name);if(page)page.classList.add("active");
+ const page=document.getElementById(name);
+ if(page)page.classList.add("active");
  document.querySelectorAll(".nav button").forEach(b=>b.classList.remove("active"));
  if(button)button.classList.add("active");
  document.getElementById("sidebar").classList.remove("open");
@@ -235,10 +237,16 @@ function connectFacebook(){
 async function checkServer(){
  const status=document.getElementById("serverStatus");
  try{
-  const r=await fetch(API_URL+"/health");if(!r.ok)throw Error();
-  const d=await r.json();if(d.ok!==true)throw Error();
-  status.textContent="Server online";status.className="server-status online";
- }catch(e){status.textContent="Server offline";status.className="server-status offline";}
+  const r=await fetch(API_URL+"/health");
+  if(!r.ok)throw Error();
+  const d=await r.json();
+  if(d.ok!==true)throw Error();
+  status.textContent="Server online";
+  status.className="server-status online";
+ }catch(e){
+  status.textContent="Server offline";
+  status.className="server-status offline";
+ }
 }
 async function loadPages(){
  const count=document.getElementById("pageCount");
@@ -246,22 +254,30 @@ async function loadPages(){
  const pagesStatus=document.getElementById("pagesPageStatus");
  const list=document.getElementById("connectedPagesList");
  try{
-  const r=await fetch(API_URL+"/api/pages");if(!r.ok)throw Error("Could not load Pages");
-  const data=await r.json();connectedPages=Array.isArray(data.pages)?data.pages:[];
+  const r=await fetch(API_URL+"/api/pages");
+  if(!r.ok)throw Error("Could not load Pages");
+  const data=await r.json();
+  connectedPages=Array.isArray(data.pages)?data.pages:[];
   count.textContent=connectedPages.length;
   if(connectedPages.length){
-   dashboardStatus.textContent="Connected";dashboardStatus.className="status green";
-   pagesStatus.textContent="Connected";pagesStatus.className="status green";
+   dashboardStatus.textContent="Connected";
+   dashboardStatus.className="status green";
+   pagesStatus.textContent="Connected";
+   pagesStatus.className="status green";
    list.className="";
    list.innerHTML=connectedPages.map(p=>`<div class="activity"><b>${escapeHTML(p.name||"Facebook Page")}</b><p>Page ID: ${escapeHTML(p.id||"")}</p></div>`).join("");
    document.getElementById("fbNotice").textContent="Your Facebook Pages have been loaded successfully.";
   }else{
-   dashboardStatus.textContent="Not connected";dashboardStatus.className="status";
-   pagesStatus.textContent="Not connected";pagesStatus.className="status";
-   list.className="empty";list.textContent="No Facebook Pages connected yet.";
+   dashboardStatus.textContent="Not connected";
+   dashboardStatus.className="status";
+   pagesStatus.textContent="Not connected";
+   pagesStatus.className="status";
+   list.className="empty";
+   list.textContent="No Facebook Pages connected yet.";
   }
  }catch(e){
-  list.className="empty";list.textContent="Unable to load Pages. Refresh and try again.";
+  list.className="empty";
+  list.textContent="Unable to load Pages. Refresh and try again.";
  }
 }
 function openCommentAutomation(){
@@ -276,15 +292,20 @@ async function loadAutomationPages(){
  const select=document.getElementById("automationPage");
  select.innerHTML='<option value="">Loading Pages...</option>';
  try{
-  const r=await fetch(API_URL+"/api/pages");if(!r.ok)throw Error();
-  const d=await r.json();connectedPages=Array.isArray(d.pages)?d.pages:[];
+  const r=await fetch(API_URL+"/api/pages");
+  if(!r.ok)throw Error();
+  const d=await r.json();
+  connectedPages=Array.isArray(d.pages)?d.pages:[];
   if(!connectedPages.length){
    select.innerHTML='<option value="">No connected Pages</option>';
    document.getElementById("automationNotice").textContent="Connect your Facebook Page first.";
    return;
   }
   select.innerHTML='<option value="">Select a Facebook Page</option>'+connectedPages.map(p=>`<option value="${escapeHTML(p.id)}">${escapeHTML(p.name||"Facebook Page")}</option>`).join("");
-  if(connectedPages.length===1){select.value=connectedPages[0].id;loadAutomationRules();}
+  if(connectedPages.length===1){
+   select.value=connectedPages[0].id;
+   await loadAutomationRules();
+  }
  }catch(e){
   select.innerHTML='<option value="">Could not load Pages</option>';
   document.getElementById("automationNotice").textContent="Could not load Pages. Please refresh.";
@@ -296,12 +317,17 @@ async function saveCommentAutomation(){
  const message=document.getElementById("automationMessage").value.trim();
  const notice=document.getElementById("automationNotice");
  const btn=document.getElementById("saveAutomationButton");
- if(!pageId||!keyword||!message){notice.textContent="Select a Page and enter a keyword and message.";return;}
- btn.disabled=true;btn.textContent="Saving...";
+ if(!pageId||!keyword||!message){
+  notice.textContent="Select a Page and enter a keyword and message.";
+  return;
+ }
+ btn.disabled=true;
+ btn.textContent="Saving...";
  notice.textContent="Saving automation...";
  try{
   const r=await fetch(API_URL+"/api/automations",{
-   method:"POST",headers:{"Content-Type":"application/json"},
+   method:"POST",
+   headers:{"Content-Type":"application/json"},
    body:JSON.stringify({pageId,keyword,message})
   });
   const d=await r.json().catch(()=>({}));
@@ -310,45 +336,90 @@ async function saveCommentAutomation(){
   document.getElementById("automationMessage").value="";
   notice.textContent="Automation saved. Check the saved rules below.";
   await loadAutomationRules();
- }catch(e){notice.textContent="Error: "+e.message;}
- finally{btn.disabled=false;btn.textContent="Save automation";}
+ }catch(e){
+  notice.textContent="Error: "+e.message;
+ }finally{
+  btn.disabled=false;
+  btn.textContent="Save automation";
+ }
 }
+
+/* FIXED: Your server returns "automations", not "rules". */
 async function loadAutomationRules(){
  const pageId=document.getElementById("automationPage").value;
  const list=document.getElementById("automationRulesList");
- if(!pageId){list.className="empty";list.textContent="Select a Facebook Page first.";return;}
- list.className="";list.textContent="Loading automations...";
+
+ if(!pageId){
+  list.className="empty";
+  list.textContent="Select a Facebook Page first.";
+  return;
+ }
+
+ list.className="";
+ list.textContent="Loading automations...";
+
  try{
   const r=await fetch(API_URL+"/api/automations?pageId="+encodeURIComponent(pageId));
   const d=await r.json().catch(()=>({}));
+
   if(!r.ok)throw Error(d.error||"Could not load automations.");
-  const rules=Array.isArray(d.rules)?d.rules:[];
+
+  const rules=Array.isArray(d.automations)
+   ?d.automations
+   :Array.isArray(d.rules)?d.rules:[];
+
   const active=rules.filter(x=>x.active).length;
+
   document.getElementById("automationCount").textContent=active;
-  document.getElementById("automationStatus").textContent=rules.length?active+" active automation(s)":"No saved automations yet.";
-  if(!rules.length){list.className="empty";list.textContent="No saved automations for this Page yet.";return;}
+  document.getElementById("automationStatus").textContent=
+   rules.length?active+" active automation(s)":"No saved automations yet.";
+
+  if(!rules.length){
+   list.className="empty";
+   list.textContent="No saved automations for this Page yet.";
+   return;
+  }
+
   list.innerHTML=rules.map(rule=>`
    <div class="rule">
-    <div class="rule-top"><b>Keyword: ${escapeHTML(rule.keyword||"")}</b><span class="status ${rule.active?"green":""}">${rule.active?"ON":"OFF"}</span></div>
+    <div class="rule-top">
+     <b>Keyword: ${escapeHTML(rule.keyword||"")}</b>
+     <span class="status ${rule.active?"green":""}">
+      ${rule.active?"ON":"OFF"}
+     </span>
+    </div>
     <p>${escapeHTML(rule.message||"")}</p>
     <div class="rule-actions">
-     <button class="secondary" onclick="toggleRule('${escapeHTML(rule.id)}',${!rule.active})">${rule.active?"Turn OFF":"Turn ON"}</button>
-     <button class="danger" onclick="deleteRule('${escapeHTML(rule.id)}')">Delete</button>
+     <button class="secondary" onclick="toggleRule('${escapeHTML(rule.id)}',${!rule.active})">
+      ${rule.active?"Turn OFF":"Turn ON"}
+     </button>
+     <button class="danger" onclick="deleteRule('${escapeHTML(rule.id)}')">
+      Delete
+     </button>
     </div>
-   </div>`).join("");
- }catch(e){list.className="empty";list.textContent="Error loading rules: "+e.message;}
+   </div>
+  `).join("");
+
+ }catch(e){
+  list.className="empty";
+  list.textContent="Error loading rules: "+e.message;
+ }
 }
+
 async function toggleRule(ruleId,active){
  const pageId=document.getElementById("automationPage").value;
  try{
   const r=await fetch(API_URL+"/api/automations/"+encodeURIComponent(ruleId),{
-   method:"PATCH",headers:{"Content-Type":"application/json"},
+   method:"PATCH",
+   headers:{"Content-Type":"application/json"},
    body:JSON.stringify({pageId,active})
   });
   const d=await r.json().catch(()=>({}));
   if(!r.ok)throw Error(d.error||"Could not update automation.");
   await loadAutomationRules();
- }catch(e){alert("Could not update automation: "+e.message);}
+ }catch(e){
+  alert("Could not update automation: "+e.message);
+ }
 }
 async function deleteRule(ruleId){
  if(!confirm("Delete this automation?"))return;
@@ -358,7 +429,9 @@ async function deleteRule(ruleId){
   const d=await r.json().catch(()=>({}));
   if(!r.ok)throw Error(d.error||"Could not delete automation.");
   await loadAutomationRules();
- }catch(e){alert("Could not delete automation: "+e.message);}
+ }catch(e){
+  alert("Could not delete automation: "+e.message);
+ }
 }
 function saveCampaign(){
  const name=document.getElementById("campaignName").value.trim();
@@ -369,7 +442,8 @@ function saveCampaign(){
  localStorage.setItem("commenn_campaigns",JSON.stringify(campaigns));
  document.getElementById("campaignName").value="";
  document.getElementById("campaignMessage").value="";
- loadCampaigns();alert("Campaign saved on this device. It has not been sent.");
+ loadCampaigns();
+ alert("Campaign saved on this device. It has not been sent.");
 }
 function loadCampaigns(){
  const campaigns=JSON.parse(localStorage.getItem("commenn_campaigns")||"[]");
@@ -393,7 +467,11 @@ function loadSettings(){
  if(name)document.getElementById("workspaceName").value=name;
  if(email)document.getElementById("contactEmail").value=email;
 }
-checkServer();loadCampaigns();loadSettings();loadPages();
+checkServer();
+loadCampaigns();
+loadSettings();
+loadPages();
+
 const params=new URLSearchParams(window.location.search);
 if(params.get("facebook_connected")==="1"){
  showPage("pages");
