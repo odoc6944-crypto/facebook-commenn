@@ -1,4 +1,3 @@
-
 require("dotenv").config();
 
 const express = require("express");
@@ -7,20 +6,20 @@ const path = require("path");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-
 const GRAPH_VERSION = process.env.GRAPH_API_VERSION || "v27.0";
 
 const FRONTEND_URL = "https://facebook-commenni.onrender.com/";
-
 const REDIRECT_URI =
   process.env.FACEBOOK_REDIRECT_URI ||
   "https://facebook-commenni.onrender.com/auth/facebook/callback";
 
-// Temporary storage
+// Temporary memory storage.
+// Reconnect Facebook and recreate rules after a server restart.
 const loginStates = new Map();
 const connectedPages = new Map();
+const automationRules = new Map();
+const processedComments = new Map();
 
-// JSON parser with raw body for Meta signature verification
 app.use(express.json({
   limit: "5mb",
   verify: (req, res, buf) => {
@@ -47,7 +46,7 @@ app.use((req, res, next) => {
   res.setHeader("Vary", "Origin");
   res.setHeader(
     "Access-Control-Allow-Methods",
-    "GET, POST, OPTIONS"
+    "GET, POST, PATCH, DELETE, OPTIONS"
   );
   res.setHeader(
     "Access-Control-Allow-Headers",
@@ -61,7 +60,7 @@ app.use((req, res, next) => {
   next();
 });
 
-// HOME - DISPLAY WEBSITE DASHBOARD
+// HOME
 app.get("/", (req, res) => {
   res.sendFile(path.join(__dirname, "index.html"));
 });
@@ -85,7 +84,7 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-// START FACEBOOK LOGIN
+// FACEBOOK LOGIN
 app.get("/auth/facebook", (req, res) => {
   const appId = process.env.META_APP_ID;
   const appSecret = process.env.META_APP_SECRET;
@@ -99,7 +98,6 @@ app.get("/auth/facebook", (req, res) => {
   const state = crypto.randomBytes(24).toString("hex");
   loginStates.set(state, Date.now());
 
-  // Corrected permissions: removed pages_manage_engagement
   const permissions = [
     "public_profile",
     "pages_show_list",
@@ -165,7 +163,6 @@ app.get("/auth/facebook/callback", async (req, res) => {
       );
     }
 
-    // GET FACEBOOK PAGES
     const pagesUrl = new URL(
       `https://graph.facebook.com/${GRAPH_VERSION}/me/accounts`
     );
@@ -186,11 +183,10 @@ app.get("/auth/facebook/callback", async (req, res) => {
     if (!pagesResponse.ok) {
       console.error("Page list error:", pagesData);
       return res.status(400).send(
-        "Facebook login succeeded, but Pages could not be loaded. Check your permissions."
+        "Facebook login succeeded, but Pages could not be loaded."
       );
     }
 
-    // SAVE CONNECTED PAGES
     for (const page of pagesData.data || []) {
       if (!page.id || !page.access_token) continue;
 
@@ -200,7 +196,7 @@ app.get("/auth/facebook/callback", async (req, res) => {
         accessToken: page.access_token
       });
 
-      // SUBSCRIBE PAGE TO WEBHOOK
+      // Subscribe this Page to feed webhooks.
       const subscribeUrl =
         `https://graph.facebook.com/${GRAPH_VERSION}/${page.id}/subscribed_apps`;
 
@@ -241,17 +237,14 @@ app.get("/auth/facebook/callback", async (req, res) => {
   }
 });
 
-// GET CONNECTED PAGES
+// CONNECTED PAGES
 app.get("/api/pages", (req, res) => {
   const pages = Array.from(connectedPages.values()).map(page => ({
     id: page.id,
     name: page.name
   }));
 
-  res.json({
-    ok: true,
-    pages
-  });
+  res.json({ ok: true, pages });
 });
 
 // DISCONNECT PAGE
@@ -266,10 +259,137 @@ app.post("/api/pages/:pageId/disconnect", (req, res) => {
   }
 
   connectedPages.delete(pageId);
+  automationRules.delete(pageId);
 
   res.json({
     ok: true,
     message: "Page disconnected"
+  });
+});
+
+// GET AUTOMATION RULES
+app.get("/api/automations", (req, res) => {
+  const pageId = String(req.query.pageId || "");
+
+  if (!pageId) {
+    return res.status(400).json({
+      ok: false,
+      error: "Page ID is required"
+    });
+  }
+
+  if (!connectedPages.has(pageId)) {
+    return res.status(404).json({
+      ok: false,
+      error: "Facebook Page is not connected"
+    });
+  }
+
+  res.json({
+    ok: true,
+    automations: automationRules.get(pageId) || []
+  });
+});
+
+// CREATE AUTOMATION RULE
+app.post("/api/automations", (req, res) => {
+  const pageId = String(req.body.pageId || "");
+  const keyword = String(req.body.keyword || "").trim();
+  const message = String(req.body.message || "").trim();
+
+  if (!pageId || !keyword || !message) {
+    return res.status(400).json({
+      ok: false,
+      error: "Page, keyword and message are required"
+    });
+  }
+
+  if (!connectedPages.has(pageId)) {
+    return res.status(404).json({
+      ok: false,
+      error: "Connect this Facebook Page first"
+    });
+  }
+
+  if (keyword.length > 100 || message.length > 2000) {
+    return res.status(400).json({
+      ok: false,
+      error: "Keyword or message is too long"
+    });
+  }
+
+  const rules = automationRules.get(pageId) || [];
+
+  const rule = {
+    id: crypto.randomUUID(),
+    pageId,
+    keyword,
+    message,
+    active: true,
+    createdAt: new Date().toISOString()
+  };
+
+  rules.push(rule);
+  automationRules.set(pageId, rules);
+
+  res.json({
+    ok: true,
+    message: "Automation created",
+    automation: rule
+  });
+});
+
+// TURN RULE ON OR OFF
+app.patch("/api/automations/:ruleId", (req, res) => {
+  const pageId = String(req.body.pageId || "");
+  const ruleId = String(req.params.ruleId);
+
+  if (typeof req.body.active !== "boolean") {
+    return res.status(400).json({
+      ok: false,
+      error: "Active must be true or false"
+    });
+  }
+
+  const rules = automationRules.get(pageId) || [];
+  const rule = rules.find(item => item.id === ruleId);
+
+  if (!rule) {
+    return res.status(404).json({
+      ok: false,
+      error: "Automation not found"
+    });
+  }
+
+  rule.active = req.body.active;
+
+  res.json({
+    ok: true,
+    message: "Automation updated",
+    automation: rule
+  });
+});
+
+// DELETE RULE
+app.delete("/api/automations/:ruleId", (req, res) => {
+  const pageId = String(req.query.pageId || "");
+  const ruleId = String(req.params.ruleId);
+
+  const rules = automationRules.get(pageId) || [];
+  const updatedRules = rules.filter(item => item.id !== ruleId);
+
+  if (updatedRules.length === rules.length) {
+    return res.status(404).json({
+      ok: false,
+      error: "Automation not found"
+    });
+  }
+
+  automationRules.set(pageId, updatedRules);
+
+  res.json({
+    ok: true,
+    message: "Automation deleted"
   });
 });
 
@@ -293,7 +413,7 @@ app.get("/webhook", (req, res) => {
   res.sendStatus(403);
 });
 
-// VERIFY META WEBHOOK SIGNATURE
+// VERIFY META SIGNATURE
 function verifySignature(req) {
   const appSecret = process.env.META_APP_SECRET;
   const signature = req.headers["x-hub-signature-256"];
@@ -318,17 +438,13 @@ function verifySignature(req) {
   );
 }
 
-// SEND PRIVATE COMMENT REPLY
+// SEND PRIVATE REPLY TO COMMENT
 async function sendPrivateReply(pageId, commentId, message) {
   const page = connectedPages.get(String(pageId));
 
-  const token =
-    page?.accessToken ||
-    process.env.PAGE_ACCESS_TOKEN;
-
-  if (!token) {
-    console.log("No Page access token available:", pageId);
-    return;
+  if (!page || !page.accessToken) {
+    console.log("No connected Page token:", pageId);
+    return false;
   }
 
   const url =
@@ -336,7 +452,7 @@ async function sendPrivateReply(pageId, commentId, message) {
 
   const body = new URLSearchParams({
     message,
-    access_token: token
+    access_token: page.accessToken
   });
 
   const response = await fetch(url, {
@@ -351,46 +467,78 @@ async function sendPrivateReply(pageId, commentId, message) {
 
   if (!response.ok) {
     console.error("Private reply failed:", result);
-    return;
+    return false;
   }
 
   console.log("Private reply sent:", commentId);
+  return true;
 }
 
-// PROCESS FACEBOOK EVENTS
+// PROCESS COMMENT AUTOMATIONS
 async function processWebhook(data) {
   if (!data || data.object !== "page") return;
 
   for (const entry of data.entry || []) {
+    const pageId = String(entry.id || "");
+
     for (const change of entry.changes || []) {
       const value = change.value || {};
 
       if (
-        change.field === "feed" &&
-        value.item === "comment" &&
-        value.verb === "add"
+        change.field !== "feed" ||
+        value.item !== "comment" ||
+        value.verb !== "add"
       ) {
-        const commentId = value.comment_id;
-        const pageId = entry.id;
-
-        if (!commentId || !pageId) continue;
-
-        console.log("New Facebook comment:", commentId);
-
-        if (process.env.AUTO_REPLY_ENABLED !== "true") {
-          console.log("Automatic replies are disabled.");
-          continue;
-        }
-
-        const message =
-          process.env.AUTO_REPLY_MESSAGE ||
-          "Hello! Thank you for commenting. How can we help you?";
-
-        await sendPrivateReply(pageId, commentId, message);
+        continue;
       }
+
+      const commentId = String(value.comment_id || "");
+      const commentText = String(value.message || "");
+
+      if (!pageId || !commentId || !commentText) continue;
+
+      console.log("New Facebook comment:", commentId);
+
+      // Avoid replying twice to the same comment.
+      if (processedComments.has(commentId)) {
+        console.log("Comment already processed:", commentId);
+        continue;
+      }
+
+      const rules = automationRules.get(pageId) || [];
+
+      const normalizedComment = commentText.toLowerCase();
+
+      const matchedRule = rules.find(rule =>
+        rule.active &&
+        normalizedComment.includes(rule.keyword.toLowerCase())
+      );
+
+      if (!matchedRule) {
+        console.log("No active keyword rule matched.");
+        continue;
+      }
+
+      // Mark before sending to prevent duplicate attempts.
+      processedComments.set(commentId, Date.now());
+
+      await sendPrivateReply(
+        pageId,
+        commentId,
+        matchedRule.message
+      );
     }
   }
 }
+
+// Clean old duplicate records every hour.
+setInterval(() => {
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+
+  for (const [id, time] of processedComments.entries()) {
+    if (time < cutoff) processedComments.delete(id);
+  }
+}, 60 * 60 * 1000);
 
 // RECEIVE WEBHOOK EVENTS
 app.post("/webhook", (req, res) => {
@@ -399,11 +547,12 @@ app.post("/webhook", (req, res) => {
     return res.sendStatus(403);
   }
 
+  // Acknowledge Meta before processing.
   res.sendStatus(200);
 
   setImmediate(() => {
     processWebhook(req.body).catch(error => {
-      console.error("Webhook error:", error.message);
+      console.error("Webhook processing error:", error.message);
     });
   });
 });
