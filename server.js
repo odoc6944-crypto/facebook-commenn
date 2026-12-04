@@ -1,7 +1,10 @@
+JavaScript
+
 require("dotenv").config();
 
 const express = require("express");
 const crypto = require("crypto");
+const path = require("path");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -9,7 +12,7 @@ const PORT = process.env.PORT || 3000;
 const GRAPH_VERSION = process.env.GRAPH_API_VERSION || "v27.0";
 
 const FRONTEND_URL =
-  "https://odoc6944-crypto.github.io/facebook-commenn/";
+  "https://facebook-commenni.onrender.com/";
 
 const REDIRECT_URI =
   process.env.FACEBOOK_REDIRECT_URI ||
@@ -19,40 +22,53 @@ const REDIRECT_URI =
 const loginStates = new Map();
 const connectedPages = new Map();
 
+// JSON parser with raw body for Meta signature verification
 app.use(express.json({
   limit: "5mb",
   verify: (req, res, buf) => {
-    req.rawBody = buf;
+    req.rawBody = Buffer.from(buf);
   }
 }));
 
 // CORS
 app.use((req, res, next) => {
-  const allowedOrigin = "https://odoc6944-crypto.github.io";
+  const allowedOrigins = [
+    "https://odoc6944-crypto.github.io",
+    "https://facebook-commenni.onrender.com"
+  ];
+
   const origin = req.headers.origin;
 
-  if (!origin || origin === allowedOrigin) {
-    res.setHeader("Access-Control-Allow-Origin", allowedOrigin);
+  if (!origin || allowedOrigins.includes(origin)) {
+    res.setHeader(
+      "Access-Control-Allow-Origin",
+      origin || allowedOrigins[1]
+    );
   }
 
   res.setHeader("Vary", "Origin");
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader(
+    "Access-Control-Allow-Methods",
+    "GET, POST, OPTIONS"
+  );
+  res.setHeader(
+    "Access-Control-Allow-Headers",
+    "Content-Type"
+  );
 
-  if (req.method === "OPTIONS") return res.sendStatus(204);
+  if (req.method === "OPTIONS") {
+    return res.sendStatus(204);
+  }
+
   next();
 });
 
-// HOME
+// HOME - DISPLAY WEBSITE DASHBOARD
 app.get("/", (req, res) => {
-  res.json({
-    status: "online",
-    app: "Commenn Messenger",
-    message: "Facebook automation server is running"
-  });
+  res.sendFile(path.join(__dirname, "index.html"));
 });
 
-// HEALTH
+// HEALTH CHECK
 app.get("/health", (req, res) => {
   res.json({
     ok: true,
@@ -83,6 +99,7 @@ app.get("/auth/facebook", (req, res) => {
   }
 
   const state = crypto.randomBytes(24).toString("hex");
+
   loginStates.set(state, Date.now());
 
   const permissions = [
@@ -90,6 +107,7 @@ app.get("/auth/facebook", (req, res) => {
     "pages_show_list",
     "pages_read_engagement",
     "pages_manage_metadata",
+    "pages_manage_engagement",
     "pages_messaging"
   ].join(",");
 
@@ -119,7 +137,7 @@ app.get("/auth/facebook/callback", async (req, res) => {
 
   if (!code || !state || !loginStates.has(state)) {
     return res.status(400).send(
-      "Login failed. Please return to Commenn Messenger and try again."
+      "Login failed. Return to Commenn Messenger and try again."
     );
   }
 
@@ -145,9 +163,12 @@ app.get("/auth/facebook/callback", async (req, res) => {
 
     if (!tokenResponse.ok || !tokenData.access_token) {
       console.error("Token exchange failed:", tokenData);
-      return res.status(400).send("Facebook authorization failed.");
+      return res.status(400).send(
+        "Facebook authorization failed. Check your Meta settings."
+      );
     }
 
+    // GET FACEBOOK PAGES
     const pagesUrl = new URL(
       `https://graph.facebook.com/${GRAPH_VERSION}/me/accounts`
     );
@@ -157,18 +178,23 @@ app.get("/auth/facebook/callback", async (req, res) => {
       "id,name,access_token,tasks"
     );
 
-    pagesUrl.searchParams.set("access_token", tokenData.access_token);
+    pagesUrl.searchParams.set(
+      "access_token",
+      tokenData.access_token
+    );
 
     const pagesResponse = await fetch(pagesUrl);
     const pagesData = await pagesResponse.json();
 
     if (!pagesResponse.ok) {
       console.error("Page list error:", pagesData);
+
       return res.status(400).send(
-        "Login succeeded, but Facebook could not return your Pages. Check permissions."
+        "Facebook login succeeded, but Pages could not be loaded. Check your permissions."
       );
     }
 
+    // SAVE CONNECTED PAGES
     for (const page of pagesData.data || []) {
       if (!page.id || !page.access_token) continue;
 
@@ -178,6 +204,7 @@ app.get("/auth/facebook/callback", async (req, res) => {
         accessToken: page.access_token
       });
 
+      // SUBSCRIBE PAGE TO WEBHOOK
       const subscribeUrl =
         `https://graph.facebook.com/${GRAPH_VERSION}/${page.id}/subscribed_apps`;
 
@@ -203,13 +230,19 @@ app.get("/auth/facebook/callback", async (req, res) => {
       }
     }
 
-    console.log("Facebook Pages found:", pagesData.data?.length || 0);
+    console.log(
+      "Facebook Pages found:",
+      pagesData.data?.length || 0
+    );
 
     res.redirect(FRONTEND_URL + "?facebook_connected=1");
 
   } catch (error) {
     console.error("Facebook callback error:", error.message);
-    res.status(500).send("Facebook connection failed. Please try again.");
+
+    res.status(500).send(
+      "Facebook connection failed. Please try again."
+    );
   }
 });
 
@@ -220,7 +253,10 @@ app.get("/api/pages", (req, res) => {
     name: page.name
   }));
 
-  res.json({ ok: true, pages });
+  res.json({
+    ok: true,
+    pages
+  });
 });
 
 // DISCONNECT PAGE
@@ -236,7 +272,10 @@ app.post("/api/pages/:pageId/disconnect", (req, res) => {
 
   connectedPages.delete(pageId);
 
-  res.json({ ok: true, message: "Page disconnected" });
+  res.json({
+    ok: true,
+    message: "Page disconnected"
+  });
 });
 
 // META WEBHOOK VERIFICATION
@@ -259,7 +298,7 @@ app.get("/webhook", (req, res) => {
   res.sendStatus(403);
 });
 
-// VERIFY META SIGNATURE
+// VERIFY META WEBHOOK SIGNATURE
 function verifySignature(req) {
   const appSecret = process.env.META_APP_SECRET;
   const signature = req.headers["x-hub-signature-256"];
@@ -388,5 +427,7 @@ app.use((err, req, res, next) => {
 
 // START SERVER
 app.listen(PORT, () => {
-  console.log(`Commenn Messenger running on port ${PORT}`);
+  console.log(
+    `Commenn Messenger running on port ${PORT}`
+  );
 });
