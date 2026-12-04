@@ -1,3 +1,4 @@
+
 require("dotenv").config();
 
 const express = require("express");
@@ -9,8 +10,7 @@ const PORT = process.env.PORT || 3000;
 
 const GRAPH_VERSION = process.env.GRAPH_API_VERSION || "v27.0";
 
-const FRONTEND_URL =
-  "https://facebook-commenni.onrender.com/";
+const FRONTEND_URL = "https://facebook-commenni.onrender.com/";
 
 const REDIRECT_URI =
   process.env.FACEBOOK_REDIRECT_URI ||
@@ -97,15 +97,14 @@ app.get("/auth/facebook", (req, res) => {
   }
 
   const state = crypto.randomBytes(24).toString("hex");
-
   loginStates.set(state, Date.now());
 
+  // Corrected permissions: removed pages_manage_engagement
   const permissions = [
     "public_profile",
     "pages_show_list",
     "pages_read_engagement",
     "pages_manage_metadata",
-    "pages_manage_engagement",
     "pages_messaging"
   ].join(",");
 
@@ -186,7 +185,6 @@ app.get("/auth/facebook/callback", async (req, res) => {
 
     if (!pagesResponse.ok) {
       console.error("Page list error:", pagesData);
-
       return res.status(400).send(
         "Facebook login succeeded, but Pages could not be loaded. Check your permissions."
       );
@@ -237,7 +235,6 @@ app.get("/auth/facebook/callback", async (req, res) => {
 
   } catch (error) {
     console.error("Facebook callback error:", error.message);
-
     res.status(500).send(
       "Facebook connection failed. Please try again."
     );
