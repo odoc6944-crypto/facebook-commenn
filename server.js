@@ -13,19 +13,38 @@ const REDIRECT_URI =
   process.env.FACEBOOK_REDIRECT_URI ||
   "https://facebook-commenni.onrender.com/auth/facebook/callback";
 
-// Temporary memory storage.
-// Reconnect Facebook and recreate rules after a server restart.
+const PAGE_ID = process.env.FACEBOOK_PAGE_ID || "180190598503910";
+const PAGE_NAME = process.env.FACEBOOK_PAGE_NAME || "Ameerah ummi";
+
+// Temporary storage. Rules must be recreated after a server restart.
 const loginStates = new Map();
 const connectedPages = new Map();
 const automationRules = new Map();
-const processedComments = new Map();
+const processedComments = new Set();
+const processingComments = new Set();
 
+// Load the Page token saved in Render.
+if (process.env.PAGE_ACCESS_TOKEN) {
+  connectedPages.set(String(PAGE_ID), {
+    id: String(PAGE_ID),
+    name: PAGE_NAME,
+    accessToken: process.env.PAGE_ACCESS_TOKEN
+  });
+
+  console.log("Facebook Page token loaded:", PAGE_NAME);
+} else {
+  console.error("PAGE_ACCESS_TOKEN is missing in Render.");
+}
+
+// JSON body parser. Keep raw body for Meta signature verification.
 app.use(express.json({
   limit: "5mb",
   verify: (req, res, buf) => {
     req.rawBody = Buffer.from(buf);
   }
 }));
+
+app.use(express.urlencoded({ extended: true }));
 
 // CORS
 app.use((req, res, next) => {
@@ -71,7 +90,9 @@ app.get("/health", (req, res) => {
     ok: true,
     status: "online",
     app: "Commenn Messenger",
-    server: "running"
+    server: "running",
+    pageTokenConfigured: Boolean(process.env.PAGE_ACCESS_TOKEN),
+    appSecretConfigured: Boolean(process.env.META_APP_SECRET)
   });
 });
 
@@ -80,7 +101,9 @@ app.get("/api/health", (req, res) => {
     ok: true,
     status: "online",
     app: "Commenn Messenger",
-    server: "running"
+    server: "running",
+    pageTokenConfigured: Boolean(process.env.PAGE_ACCESS_TOKEN),
+    appSecretConfigured: Boolean(process.env.META_APP_SECRET)
   });
 });
 
@@ -157,9 +180,9 @@ app.get("/auth/facebook/callback", async (req, res) => {
     const tokenData = await tokenResponse.json();
 
     if (!tokenResponse.ok || !tokenData.access_token) {
-      console.error("Token exchange failed:", tokenData);
+      console.error("Facebook token exchange failed:", tokenData);
       return res.status(400).send(
-        "Facebook authorization failed. Check your Meta settings."
+        "Facebook authorization failed. Check Meta settings."
       );
     }
 
@@ -181,7 +204,7 @@ app.get("/auth/facebook/callback", async (req, res) => {
     const pagesData = await pagesResponse.json();
 
     if (!pagesResponse.ok) {
-      console.error("Page list error:", pagesData);
+      console.error("Facebook Page list error:", pagesData);
       return res.status(400).send(
         "Facebook login succeeded, but Pages could not be loaded."
       );
@@ -196,7 +219,6 @@ app.get("/auth/facebook/callback", async (req, res) => {
         accessToken: page.access_token
       });
 
-      // Subscribe this Page to feed webhooks.
       const subscribeUrl =
         `https://graph.facebook.com/${GRAPH_VERSION}/${page.id}/subscribed_apps`;
 
@@ -216,24 +238,19 @@ app.get("/auth/facebook/callback", async (req, res) => {
       const subscribeResult = await subscribeResponse.json();
 
       if (!subscribeResponse.ok) {
-        console.error("Webhook subscription error:", subscribeResult);
+        console.error("Page webhook subscription error:", subscribeResult);
       } else {
         console.log("Page webhook subscribed:", page.name);
       }
     }
 
-    console.log(
-      "Facebook Pages found:",
-      pagesData.data?.length || 0
-    );
+    console.log("Facebook Pages found:", pagesData.data?.length || 0);
 
     res.redirect(FRONTEND_URL + "?facebook_connected=1");
 
   } catch (error) {
     console.error("Facebook callback error:", error.message);
-    res.status(500).send(
-      "Facebook connection failed. Please try again."
-    );
+    res.status(500).send("Facebook connection failed.");
   }
 });
 
@@ -267,7 +284,7 @@ app.post("/api/pages/:pageId/disconnect", (req, res) => {
   });
 });
 
-// GET AUTOMATION RULES
+// GET AUTOMATIONS
 app.get("/api/automations", (req, res) => {
   const pageId = String(req.query.pageId || "");
 
@@ -291,7 +308,7 @@ app.get("/api/automations", (req, res) => {
   });
 });
 
-// CREATE AUTOMATION RULE
+// CREATE AUTOMATION
 app.post("/api/automations", (req, res) => {
   const pageId = String(req.body.pageId || "");
   const keyword = String(req.body.keyword || "").trim();
@@ -339,7 +356,7 @@ app.post("/api/automations", (req, res) => {
   });
 });
 
-// TURN RULE ON OR OFF
+// TURN AUTOMATION ON OR OFF
 app.patch("/api/automations/:ruleId", (req, res) => {
   const pageId = String(req.body.pageId || "");
   const ruleId = String(req.params.ruleId);
@@ -370,7 +387,7 @@ app.patch("/api/automations/:ruleId", (req, res) => {
   });
 });
 
-// DELETE RULE
+// DELETE AUTOMATION
 app.delete("/api/automations/:ruleId", (req, res) => {
   const pageId = String(req.query.pageId || "");
   const ruleId = String(req.params.ruleId);
@@ -438,12 +455,12 @@ function verifySignature(req) {
   );
 }
 
-// SEND PRIVATE REPLY TO COMMENT
+// SEND PRIVATE REPLY
 async function sendPrivateReply(pageId, commentId, message) {
   const page = connectedPages.get(String(pageId));
 
   if (!page || !page.accessToken) {
-    console.log("No connected Page token:", pageId);
+    console.error("No Page access token available:", pageId);
     return false;
   }
 
@@ -455,28 +472,37 @@ async function sendPrivateReply(pageId, commentId, message) {
     access_token: page.accessToken
   });
 
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded"
-    },
-    body
-  });
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded"
+      },
+      body
+    });
 
-  const result = await response.json();
+    const result = await response.json();
 
-  if (!response.ok) {
-    console.error("Private reply failed:", result);
+    if (!response.ok) {
+      console.error("Facebook private reply failed:", result);
+      return false;
+    }
+
+    console.log("Facebook private reply sent:", commentId);
+    return true;
+
+  } catch (error) {
+    console.error("Private reply request error:", error.message);
     return false;
   }
-
-  console.log("Private reply sent:", commentId);
-  return true;
 }
 
-// PROCESS COMMENT AUTOMATIONS
+// PROCESS FACEBOOK COMMENTS
 async function processWebhook(data) {
-  if (!data || data.object !== "page") return;
+  if (!data || data.object !== "page") {
+    console.log("Webhook received for another object.");
+    return;
+  }
 
   for (const entry of data.entry || []) {
     const pageId = String(entry.id || "");
@@ -484,29 +510,44 @@ async function processWebhook(data) {
     for (const change of entry.changes || []) {
       const value = change.value || {};
 
-      if (
-        change.field !== "feed" ||
-        value.item !== "comment" ||
-        value.verb !== "add"
-      ) {
+      if (change.field !== "feed") continue;
+      if (value.item !== "comment") continue;
+      if (value.verb !== "add") continue;
+
+      const commentId = String(
+        value.comment_id || value.id || ""
+      );
+
+      const commentText = String(value.message || "");
+      const senderId = String(value.from?.id || "");
+
+      if (!pageId || !commentId || !commentText) {
+        console.log("Comment event missing required information.");
         continue;
       }
 
-      const commentId = String(value.comment_id || "");
-      const commentText = String(value.message || "");
+      // Do not respond to comments made by the Page itself.
+      if (senderId && senderId === pageId) {
+        console.log("Ignoring Page's own comment.");
+        continue;
+      }
 
-      if (!pageId || !commentId || !commentText) continue;
+      console.log("New Facebook comment received:", commentId);
 
-      console.log("New Facebook comment:", commentId);
+      if (!connectedPages.has(pageId)) {
+        console.error("No connected token for Page:", pageId);
+        continue;
+      }
 
-      // Avoid replying twice to the same comment.
-      if (processedComments.has(commentId)) {
+      if (
+        processedComments.has(commentId) ||
+        processingComments.has(commentId)
+      ) {
         console.log("Comment already processed:", commentId);
         continue;
       }
 
       const rules = automationRules.get(pageId) || [];
-
       const normalizedComment = commentText.toLowerCase();
 
       const matchedRule = rules.find(rule =>
@@ -515,39 +556,43 @@ async function processWebhook(data) {
       );
 
       if (!matchedRule) {
-        console.log("No active keyword rule matched.");
+        console.log("No active keyword rule matched this comment.");
         continue;
       }
 
-      // Mark before sending to prevent duplicate attempts.
-      processedComments.set(commentId, Date.now());
+      console.log("Keyword matched:", matchedRule.keyword);
 
-      await sendPrivateReply(
+      processingComments.add(commentId);
+
+      const sent = await sendPrivateReply(
         pageId,
         commentId,
         matchedRule.message
       );
+
+      processingComments.delete(commentId);
+
+      if (sent) {
+        processedComments.add(commentId);
+      } else {
+        console.error("Private reply was not sent:", commentId);
+      }
     }
   }
 }
 
-// Clean old duplicate records every hour.
-setInterval(() => {
-  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-
-  for (const [id, time] of processedComments.entries()) {
-    if (time < cutoff) processedComments.delete(id);
-  }
-}, 60 * 60 * 1000);
-
-// RECEIVE WEBHOOK EVENTS
+// RECEIVE META WEBHOOK EVENTS
 app.post("/webhook", (req, res) => {
+  console.log("Facebook webhook POST received.");
+
   if (!verifySignature(req)) {
-    console.log("Invalid webhook signature");
+    console.error(
+      "Invalid webhook signature. Check META_APP_SECRET in Render."
+    );
     return res.sendStatus(403);
   }
 
-  // Acknowledge Meta before processing.
+  // Acknowledge Meta immediately.
   res.sendStatus(200);
 
   setImmediate(() => {
@@ -571,7 +616,11 @@ app.use((err, req, res, next) => {
 
 // START SERVER
 app.listen(PORT, () => {
+  console.log(`Commenn Messenger running on port ${PORT}`);
+
   console.log(
-    `Commenn Messenger running on port ${PORT}`
+    process.env.PAGE_ACCESS_TOKEN
+      ? "Page access token is configured."
+      : "WARNING: Page access token is missing."
   );
 });
