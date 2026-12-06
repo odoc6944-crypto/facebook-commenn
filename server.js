@@ -3,6 +3,7 @@ require("dotenv").config();
 const express = require("express");
 const crypto = require("crypto");
 const path = require("path");
+const { Pool } = require("pg");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -16,10 +17,23 @@ const REDIRECT_URI =
 const PAGE_ID = process.env.FACEBOOK_PAGE_ID || "180190598503910";
 const PAGE_NAME = process.env.FACEBOOK_PAGE_NAME || "Ameerah ummi";
 
-// Temporary storage. Rules must be recreated after a server restart.
+if (!process.env.DATABASE_URL) {
+  console.error("DATABASE_URL is missing in Render.");
+  process.exit(1);
+}
+
+// PostgreSQL connection
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: { rejectUnauthorized: false },
+  max: 5,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 10000
+});
+
+// Temporary session and webhook protection
 const loginStates = new Map();
 const connectedPages = new Map();
-const automationRules = new Map();
 const processedComments = new Set();
 const processingComments = new Set();
 
@@ -34,6 +48,27 @@ if (process.env.PAGE_ACCESS_TOKEN) {
   console.log("Facebook Page token loaded:", PAGE_NAME);
 } else {
   console.error("PAGE_ACCESS_TOKEN is missing in Render.");
+}
+
+// Create database table
+async function initializeDatabase() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS automation_rules (
+      id UUID PRIMARY KEY,
+      page_id TEXT NOT NULL,
+      keyword VARCHAR(100) NOT NULL,
+      message VARCHAR(2000) NOT NULL,
+      active BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS automation_rules_page_id_idx
+    ON automation_rules(page_id)
+  `);
+
+  console.log("PostgreSQL connected. Automation table is ready.");
 }
 
 // JSON body parser. Keep raw body for Meta signature verification.
@@ -85,27 +120,29 @@ app.get("/", (req, res) => {
 });
 
 // HEALTH CHECK
-app.get("/health", (req, res) => {
-  res.json({
-    ok: true,
-    status: "online",
-    app: "Commenn Messenger",
-    server: "running",
-    pageTokenConfigured: Boolean(process.env.PAGE_ACCESS_TOKEN),
-    appSecretConfigured: Boolean(process.env.META_APP_SECRET)
-  });
-});
+async function healthCheck(req, res) {
+  let databaseConnected = false;
 
-app.get("/api/health", (req, res) => {
+  try {
+    await pool.query("SELECT 1");
+    databaseConnected = true;
+  } catch (error) {
+    console.error("Database health check failed:", error.message);
+  }
+
   res.json({
-    ok: true,
-    status: "online",
+    ok: databaseConnected,
+    status: databaseConnected ? "online" : "database_error",
     app: "Commenn Messenger",
     server: "running",
+    databaseConnected,
     pageTokenConfigured: Boolean(process.env.PAGE_ACCESS_TOKEN),
     appSecretConfigured: Boolean(process.env.META_APP_SECRET)
   });
-});
+}
+
+app.get("/health", healthCheck);
+app.get("/api/health", healthCheck);
 
 // FACEBOOK LOGIN
 app.get("/auth/facebook", (req, res) => {
@@ -190,15 +227,8 @@ app.get("/auth/facebook/callback", async (req, res) => {
       `https://graph.facebook.com/${GRAPH_VERSION}/me/accounts`
     );
 
-    pagesUrl.searchParams.set(
-      "fields",
-      "id,name,access_token,tasks"
-    );
-
-    pagesUrl.searchParams.set(
-      "access_token",
-      tokenData.access_token
-    );
+    pagesUrl.searchParams.set("fields", "id,name,access_token,tasks");
+    pagesUrl.searchParams.set("access_token", tokenData.access_token);
 
     const pagesResponse = await fetch(pagesUrl);
     const pagesData = await pagesResponse.json();
@@ -265,149 +295,231 @@ app.get("/api/pages", (req, res) => {
 });
 
 // DISCONNECT PAGE
-app.post("/api/pages/:pageId/disconnect", (req, res) => {
-  const pageId = String(req.params.pageId);
+app.post("/api/pages/:pageId/disconnect", async (req, res) => {
+  try {
+    const pageId = String(req.params.pageId);
 
-  if (!connectedPages.has(pageId)) {
-    return res.status(404).json({
+    if (!connectedPages.has(pageId)) {
+      return res.status(404).json({
+        ok: false,
+        error: "Page not found"
+      });
+    }
+
+    connectedPages.delete(pageId);
+
+    await pool.query(
+      "DELETE FROM automation_rules WHERE page_id = $1",
+      [pageId]
+    );
+
+    res.json({
+      ok: true,
+      message: "Page disconnected"
+    });
+  } catch (error) {
+    console.error("Disconnect error:", error.message);
+    res.status(500).json({
       ok: false,
-      error: "Page not found"
+      error: "Could not disconnect Page"
     });
   }
-
-  connectedPages.delete(pageId);
-  automationRules.delete(pageId);
-
-  res.json({
-    ok: true,
-    message: "Page disconnected"
-  });
 });
 
-// GET AUTOMATIONS
-app.get("/api/automations", (req, res) => {
-  const pageId = String(req.query.pageId || "");
+// GET AUTOMATIONS FROM DATABASE
+app.get("/api/automations", async (req, res) => {
+  try {
+    const pageId = String(req.query.pageId || "");
 
-  if (!pageId) {
-    return res.status(400).json({
+    if (!pageId) {
+      return res.status(400).json({
+        ok: false,
+        error: "Page ID is required"
+      });
+    }
+
+    if (!connectedPages.has(pageId)) {
+      return res.status(404).json({
+        ok: false,
+        error: "Facebook Page is not connected"
+      });
+    }
+
+    const result = await pool.query(
+      `SELECT id, page_id, keyword, message, active, created_at
+       FROM automation_rules
+       WHERE page_id = $1
+       ORDER BY created_at DESC`,
+      [pageId]
+    );
+
+    const automations = result.rows.map(row => ({
+      id: row.id,
+      pageId: row.page_id,
+      keyword: row.keyword,
+      message: row.message,
+      active: row.active,
+      createdAt: row.created_at.toISOString()
+    }));
+
+    res.json({
+      ok: true,
+      automations
+    });
+  } catch (error) {
+    console.error("Get automations error:", error.message);
+    res.status(500).json({
       ok: false,
-      error: "Page ID is required"
+      error: "Could not load automations"
     });
   }
-
-  if (!connectedPages.has(pageId)) {
-    return res.status(404).json({
-      ok: false,
-      error: "Facebook Page is not connected"
-    });
-  }
-
-  res.json({
-    ok: true,
-    automations: automationRules.get(pageId) || []
-  });
 });
 
-// CREATE AUTOMATION
-app.post("/api/automations", (req, res) => {
-  const pageId = String(req.body.pageId || "");
-  const keyword = String(req.body.keyword || "").trim();
-  const message = String(req.body.message || "").trim();
+// CREATE AUTOMATION IN DATABASE
+app.post("/api/automations", async (req, res) => {
+  try {
+    const pageId = String(req.body.pageId || "");
+    const keyword = String(req.body.keyword || "").trim();
+    const message = String(req.body.message || "").trim();
 
-  if (!pageId || !keyword || !message) {
-    return res.status(400).json({
+    if (!pageId || !keyword || !message) {
+      return res.status(400).json({
+        ok: false,
+        error: "Page, keyword and message are required"
+      });
+    }
+
+    if (!connectedPages.has(pageId)) {
+      return res.status(404).json({
+        ok: false,
+        error: "Connect this Facebook Page first"
+      });
+    }
+
+    if (keyword.length > 100 || message.length > 2000) {
+      return res.status(400).json({
+        ok: false,
+        error: "Keyword or message is too long"
+      });
+    }
+
+    const id = crypto.randomUUID();
+
+    const result = await pool.query(
+      `INSERT INTO automation_rules
+       (id, page_id, keyword, message, active)
+       VALUES ($1, $2, $3, $4, TRUE)
+       RETURNING id, page_id, keyword, message, active, created_at`,
+      [id, pageId, keyword, message]
+    );
+
+    const row = result.rows[0];
+
+    const rule = {
+      id: row.id,
+      pageId: row.page_id,
+      keyword: row.keyword,
+      message: row.message,
+      active: row.active,
+      createdAt: row.created_at.toISOString()
+    };
+
+    res.json({
+      ok: true,
+      message: "Automation created and saved",
+      automation: rule
+    });
+  } catch (error) {
+    console.error("Create automation error:", error.message);
+    res.status(500).json({
       ok: false,
-      error: "Page, keyword and message are required"
+      error: "Could not save automation"
     });
   }
-
-  if (!connectedPages.has(pageId)) {
-    return res.status(404).json({
-      ok: false,
-      error: "Connect this Facebook Page first"
-    });
-  }
-
-  if (keyword.length > 100 || message.length > 2000) {
-    return res.status(400).json({
-      ok: false,
-      error: "Keyword or message is too long"
-    });
-  }
-
-  const rules = automationRules.get(pageId) || [];
-
-  const rule = {
-    id: crypto.randomUUID(),
-    pageId,
-    keyword,
-    message,
-    active: true,
-    createdAt: new Date().toISOString()
-  };
-
-  rules.push(rule);
-  automationRules.set(pageId, rules);
-
-  res.json({
-    ok: true,
-    message: "Automation created",
-    automation: rule
-  });
 });
 
 // TURN AUTOMATION ON OR OFF
-app.patch("/api/automations/:ruleId", (req, res) => {
-  const pageId = String(req.body.pageId || "");
-  const ruleId = String(req.params.ruleId);
+app.patch("/api/automations/:ruleId", async (req, res) => {
+  try {
+    const pageId = String(req.body.pageId || "");
+    const ruleId = String(req.params.ruleId);
 
-  if (typeof req.body.active !== "boolean") {
-    return res.status(400).json({
+    if (typeof req.body.active !== "boolean") {
+      return res.status(400).json({
+        ok: false,
+        error: "Active must be true or false"
+      });
+    }
+
+    const result = await pool.query(
+      `UPDATE automation_rules
+       SET active = $1
+       WHERE id = $2 AND page_id = $3
+       RETURNING id, page_id, keyword, message, active, created_at`,
+      [req.body.active, ruleId, pageId]
+    );
+
+    if (!result.rows.length) {
+      return res.status(404).json({
+        ok: false,
+        error: "Automation not found"
+      });
+    }
+
+    const row = result.rows[0];
+
+    res.json({
+      ok: true,
+      message: "Automation updated",
+      automation: {
+        id: row.id,
+        pageId: row.page_id,
+        keyword: row.keyword,
+        message: row.message,
+        active: row.active,
+        createdAt: row.created_at.toISOString()
+      }
+    });
+  } catch (error) {
+    console.error("Update automation error:", error.message);
+    res.status(500).json({
       ok: false,
-      error: "Active must be true or false"
+      error: "Could not update automation"
     });
   }
-
-  const rules = automationRules.get(pageId) || [];
-  const rule = rules.find(item => item.id === ruleId);
-
-  if (!rule) {
-    return res.status(404).json({
-      ok: false,
-      error: "Automation not found"
-    });
-  }
-
-  rule.active = req.body.active;
-
-  res.json({
-    ok: true,
-    message: "Automation updated",
-    automation: rule
-  });
 });
 
 // DELETE AUTOMATION
-app.delete("/api/automations/:ruleId", (req, res) => {
-  const pageId = String(req.query.pageId || "");
-  const ruleId = String(req.params.ruleId);
+app.delete("/api/automations/:ruleId", async (req, res) => {
+  try {
+    const pageId = String(req.query.pageId || "");
+    const ruleId = String(req.params.ruleId);
 
-  const rules = automationRules.get(pageId) || [];
-  const updatedRules = rules.filter(item => item.id !== ruleId);
+    const result = await pool.query(
+      `DELETE FROM automation_rules
+       WHERE id = $1 AND page_id = $2
+       RETURNING id`,
+      [ruleId, pageId]
+    );
 
-  if (updatedRules.length === rules.length) {
-    return res.status(404).json({
+    if (!result.rows.length) {
+      return res.status(404).json({
+        ok: false,
+        error: "Automation not found"
+      });
+    }
+
+    res.json({
+      ok: true,
+      message: "Automation deleted"
+    });
+  } catch (error) {
+    console.error("Delete automation error:", error.message);
+    res.status(500).json({
       ok: false,
-      error: "Automation not found"
+      error: "Could not delete automation"
     });
   }
-
-  automationRules.set(pageId, updatedRules);
-
-  res.json({
-    ok: true,
-    message: "Automation deleted"
-  });
 });
 
 // META WEBHOOK VERIFICATION
@@ -526,7 +638,6 @@ async function processWebhook(data) {
         continue;
       }
 
-      // Do not respond to comments made by the Page itself.
       if (senderId && senderId === pageId) {
         console.log("Ignoring Page's own comment.");
         continue;
@@ -547,35 +658,45 @@ async function processWebhook(data) {
         continue;
       }
 
-      const rules = automationRules.get(pageId) || [];
-      const normalizedComment = commentText.toLowerCase();
-
-      const matchedRule = rules.find(rule =>
-        rule.active &&
-        normalizedComment.includes(rule.keyword.toLowerCase())
-      );
-
-      if (!matchedRule) {
-        console.log("No active keyword rule matched this comment.");
-        continue;
-      }
-
-      console.log("Keyword matched:", matchedRule.keyword);
-
       processingComments.add(commentId);
 
-      const sent = await sendPrivateReply(
-        pageId,
-        commentId,
-        matchedRule.message
-      );
+      try {
+        const result = await pool.query(
+          `SELECT id, keyword, message
+           FROM automation_rules
+           WHERE page_id = $1 AND active = TRUE
+           ORDER BY created_at ASC`,
+          [pageId]
+        );
 
-      processingComments.delete(commentId);
+        const normalizedComment = commentText.toLowerCase();
 
-      if (sent) {
-        processedComments.add(commentId);
-      } else {
-        console.error("Private reply was not sent:", commentId);
+        const matchedRule = result.rows.find(rule =>
+          normalizedComment.includes(rule.keyword.toLowerCase())
+        );
+
+        if (!matchedRule) {
+          console.log("No active keyword rule matched this comment.");
+          continue;
+        }
+
+        console.log("Keyword matched:", matchedRule.keyword);
+
+        const sent = await sendPrivateReply(
+          pageId,
+          commentId,
+          matchedRule.message
+        );
+
+        if (sent) {
+          processedComments.add(commentId);
+        } else {
+          console.error("Private reply was not sent:", commentId);
+        }
+      } catch (error) {
+        console.error("Comment automation error:", error.message);
+      } finally {
+        processingComments.delete(commentId);
       }
     }
   }
@@ -592,7 +713,6 @@ app.post("/webhook", (req, res) => {
     return res.sendStatus(403);
   }
 
-  // Acknowledge Meta immediately.
   res.sendStatus(200);
 
   setImmediate(() => {
@@ -614,13 +734,25 @@ app.use((err, req, res, next) => {
   });
 });
 
-// START SERVER
-app.listen(PORT, () => {
-  console.log(`Commenn Messenger running on port ${PORT}`);
+// START SERVER AFTER DATABASE IS READY
+async function startServer() {
+  try {
+    await initializeDatabase();
 
-  console.log(
-    process.env.PAGE_ACCESS_TOKEN
-      ? "Page access token is configured."
-      : "WARNING: Page access token is missing."
-  );
-});
+    app.listen(PORT, () => {
+      console.log(`Commenn Messenger running on port ${PORT}`);
+      console.log("PostgreSQL automation storage is ready.");
+
+      console.log(
+        process.env.PAGE_ACCESS_TOKEN
+          ? "Page access token is configured."
+          : "WARNING: Page access token is missing."
+      );
+    });
+  } catch (error) {
+    console.error("Could not start Commenn Messenger:", error.message);
+    process.exit(1);
+  }
+}
+
+startServer();
