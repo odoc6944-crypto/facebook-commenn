@@ -841,17 +841,23 @@ async function processWebhook(data) {
           normalizedComment.includes(rule.keyword.toLowerCase())
         );
 
-        if (!matchedRule) {
-          console.log("No active keyword rule matched this comment.");
-          continue;
-        }
+        // If no keyword rule matches, send a default private reply to every
+        // eligible new comment. Override the text with DEFAULT_COMMENT_REPLY.
+        const replyMessage = matchedRule
+          ? matchedRule.message
+          : (process.env.DEFAULT_COMMENT_REPLY ||
+             "Assalamu alaikum! Mun gode da sharhinku. Allah ya saka da alheri. Idan kuna da tambaya, ku turo mana da sako a Messenger.");
 
-        console.log("KEYWORD MATCHED:", matchedRule.keyword);
+        console.log(
+          matchedRule
+            ? "COMMENT KEYWORD MATCHED: " + matchedRule.keyword
+            : "No keyword matched; sending the default comment reply."
+        );
 
         const sent = await sendPrivateReply(
           pageId,
           commentId,
-          matchedRule.message
+          replyMessage
         );
 
         if (sent) {
