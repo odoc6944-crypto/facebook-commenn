@@ -53,6 +53,7 @@ const loginStates = new Map();
 const connectedPages = new Map();
 const processedComments = new Set();
 const processingComments = new Set();
+const processedMessages = new Set();
 
 // Load saved Page token from Render
 if (process.env.PAGE_ACCESS_TOKEN) {
@@ -85,7 +86,30 @@ async function initializeDatabase() {
     ON automation_rules(page_id)
   `);
 
-  console.log("PostgreSQL connected. Automation table is ready.");
+  // Keep OAuth-connected Page tokens across Render restarts.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS connected_pages (
+      page_id TEXT PRIMARY KEY,
+      page_name TEXT NOT NULL,
+      access_token TEXT NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+
+  const savedPages = await pool.query(
+    "SELECT page_id, page_name, access_token FROM connected_pages"
+  );
+  for (const row of savedPages.rows) {
+    // The explicitly configured Page token takes precedence over an older OAuth token.
+    if (String(row.page_id) === String(PAGE_ID) && process.env.PAGE_ACCESS_TOKEN) continue;
+    connectedPages.set(String(row.page_id), {
+      id: String(row.page_id),
+      name: row.page_name,
+      accessToken: row.access_token
+    });
+  }
+
+  console.log("PostgreSQL connected. Automation and Page storage are ready.");
 }
 
 // JSON parser with raw body capture for Meta signatures
@@ -260,17 +284,27 @@ app.get("/auth/facebook/callback", async (req, res) => {
     for (const page of pagesData.data || []) {
       if (!page.id || !page.access_token) continue;
 
-      connectedPages.set(String(page.id), {
+      const pageRecord = {
         id: String(page.id),
         name: page.name || "Facebook Page",
         accessToken: page.access_token
-      });
+      };
+      connectedPages.set(String(page.id), pageRecord);
+      await pool.query(
+        `INSERT INTO connected_pages (page_id, page_name, access_token)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (page_id) DO UPDATE
+         SET page_name = EXCLUDED.page_name,
+             access_token = EXCLUDED.access_token,
+             updated_at = NOW()`,
+        [pageRecord.id, pageRecord.name, pageRecord.accessToken]
+      );
 
       const subscribeUrl =
         `https://graph.facebook.com/${GRAPH_VERSION}/${page.id}/subscribed_apps`;
 
       const subscribeBody = new URLSearchParams({
-        subscribed_fields: "feed",
+        subscribed_fields: "feed,messages,messaging_postbacks",
         access_token: page.access_token
       });
 
@@ -325,6 +359,10 @@ app.post("/api/pages/:pageId/disconnect", async (req, res) => {
 
     connectedPages.delete(pageId);
 
+    await pool.query(
+      "DELETE FROM connected_pages WHERE page_id = $1",
+      [pageId]
+    );
     await pool.query(
       "DELETE FROM automation_rules WHERE page_id = $1",
       [pageId]
@@ -637,6 +675,87 @@ async function sendPrivateReply(pageId, commentId, message) {
   }
 }
 
+// SEND A MESSENGER TEXT REPLY
+async function sendMessengerReply(pageId, recipientId, message) {
+  const page = connectedPages.get(String(pageId));
+  if (!page || !page.accessToken) {
+    console.error("No Page token available for Messenger reply:", pageId);
+    return false;
+  }
+
+  const url = new URL(
+    `https://graph.facebook.com/${GRAPH_VERSION}/${pageId}/messages`
+  );
+  url.searchParams.set("access_token", page.accessToken);
+
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        recipient: { id: recipientId },
+        messaging_type: "RESPONSE",
+        message: { text: message }
+      })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      console.error("Messenger reply failed:", result);
+      return false;
+    }
+    console.log("MESSENGER REPLY SENT:", result.message_id || "accepted");
+    return true;
+  } catch (error) {
+    console.error("Messenger send request error:", error.message);
+    return false;
+  }
+}
+
+// PROCESS INCOMING MESSENGER MESSAGES
+async function processMessengerEvents(entry) {
+  const pageId = String(entry.id || "");
+  for (const event of entry.messaging || []) {
+    if (!event || event.message?.is_echo || event.message?.is_unsupported) continue;
+    const senderId = String(event.sender?.id || "");
+    const text = String(event.message?.text || "").trim();
+    const messageId = String(event.message?.mid || "");
+
+    if (!pageId || !senderId || !text || senderId === pageId) continue;
+    if (messageId && processedMessages.has(messageId)) continue;
+    if (messageId) processedMessages.add(messageId);
+
+    console.log("INCOMING MESSENGER MESSAGE:", { pageId, senderId, messageId });
+    const page = connectedPages.get(pageId);
+    if (!page) {
+      console.error("No connected token for Messenger Page:", pageId);
+      continue;
+    }
+
+    try {
+      const result = await pool.query(
+        `SELECT keyword, message
+         FROM automation_rules
+         WHERE page_id = $1 AND active = TRUE
+         ORDER BY created_at ASC`,
+        [pageId]
+      );
+      const normalizedText = text.toLocaleLowerCase();
+      const matchedRule = result.rows.find(rule =>
+        normalizedText.includes(String(rule.keyword).toLocaleLowerCase())
+      );
+      if (!matchedRule) {
+        console.log("No active keyword rule matched this Messenger message.");
+        continue;
+      }
+
+      console.log("MESSENGER KEYWORD MATCHED:", matchedRule.keyword);
+      await sendMessengerReply(pageId, senderId, matchedRule.message);
+    } catch (error) {
+      console.error("Messenger automation error:", error.message);
+    }
+  }
+}
+
 // PROCESS FACEBOOK COMMENTS
 async function processWebhook(data) {
   if (!data || data.object !== "page") {
@@ -646,6 +765,10 @@ async function processWebhook(data) {
 
   for (const entry of data.entry || []) {
     const pageId = String(entry.id || "");
+
+    if (Array.isArray(entry.messaging) && entry.messaging.length) {
+      await processMessengerEvents(entry);
+    }
 
     for (const change of entry.changes || []) {
       const value = change.value || {};
@@ -771,6 +894,10 @@ app.post("/webhook", (req, res) => {
     console.log(
       "Webhook fields:",
       (entry.changes || []).map(change => change.field)
+    );
+    console.log(
+      "Messenger events:",
+      Array.isArray(entry.messaging) ? entry.messaging.length : 0
     );
   }
 
