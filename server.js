@@ -55,17 +55,12 @@ const processedComments = new Set();
 const processingComments = new Set();
 const processedMessages = new Set();
 
-// Load saved Page token from Render
+// PAGE_ACCESS_TOKEN is a fallback. A Page token saved through the latest
+// Facebook OAuth connection takes precedence after reconnecting the Page.
 if (process.env.PAGE_ACCESS_TOKEN) {
-  connectedPages.set(String(PAGE_ID), {
-    id: String(PAGE_ID),
-    name: PAGE_NAME,
-    accessToken: process.env.PAGE_ACCESS_TOKEN
-  });
-
-  console.log("Facebook Page token loaded:", PAGE_NAME);
+  console.log("Fallback Facebook Page token is configured.");
 } else {
-  console.error("PAGE_ACCESS_TOKEN is missing in Render.");
+  console.error("PAGE_ACCESS_TOKEN fallback is missing in Render.");
 }
 
 // Initialize database
@@ -100,13 +95,24 @@ async function initializeDatabase() {
     "SELECT page_id, page_name, access_token FROM connected_pages"
   );
   for (const row of savedPages.rows) {
-    // The explicitly configured Page token takes precedence over an older OAuth token.
-    if (String(row.page_id) === String(PAGE_ID) && process.env.PAGE_ACCESS_TOKEN) continue;
+    // The latest OAuth-saved Page token takes precedence over the environment fallback.
     connectedPages.set(String(row.page_id), {
       id: String(row.page_id),
       name: row.page_name,
       accessToken: row.access_token
     });
+  }
+
+  // Use the Render environment token only when no OAuth-saved token exists.
+  if (!connectedPages.has(String(PAGE_ID)) && process.env.PAGE_ACCESS_TOKEN) {
+    connectedPages.set(String(PAGE_ID), {
+      id: String(PAGE_ID),
+      name: PAGE_NAME,
+      accessToken: process.env.PAGE_ACCESS_TOKEN
+    });
+    console.log("Fallback Facebook Page token loaded:", PAGE_NAME);
+  } else if (connectedPages.has(String(PAGE_ID))) {
+    console.log("OAuth-saved Facebook Page token loaded:", PAGE_NAME);
   }
 
   console.log("PostgreSQL connected. Automation and Page storage are ready.");
@@ -203,6 +209,8 @@ app.get("/auth/facebook", (req, res) => {
     "public_profile",
     "pages_show_list",
     "pages_read_engagement",
+    "pages_read_user_content",
+    "pages_manage_engagement",
     "pages_manage_metadata",
     "pages_messaging"
   ].join(",");
