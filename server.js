@@ -641,20 +641,16 @@ function verifySignature(req) {
   );
 }
 
-// SEND A PRIVATE MESSENGER REPLY TO A FACEBOOK COMMENT
-// Use the Messenger Send API comment_id recipient so Meta routes the message
-// to the person who wrote the comment (not to the Page's own inbox).
+// SEND A PRIVATE MESSENGER REPLY TO THE PERSON WHO COMMENTED
+// Meta's Send API supports comment_id as the recipient for a comment private reply.
 async function sendPrivateReply(pageId, commentId, message) {
   const page = connectedPages.get(String(pageId));
-
   if (!page || !page.accessToken) {
     console.error("No Page access token available for private reply:", pageId);
     return false;
   }
 
-  const url = new URL(
-    `https://graph.facebook.com/${GRAPH_VERSION}/${pageId}/messages`
-  );
+  const url = new URL(`https://graph.facebook.com/${GRAPH_VERSION}/${pageId}/messages`);
   url.searchParams.set("access_token", page.accessToken);
 
   try {
@@ -666,8 +662,7 @@ async function sendPrivateReply(pageId, commentId, message) {
         message: { text: String(message) }
       })
     });
-
-    const result = await response.json();
+    const result = await response.json().catch(() => ({}));
 
     if (!response.ok) {
       console.error("Private Messenger reply failed:", JSON.stringify(result));
@@ -686,4 +681,289 @@ async function sendPrivateReply(pageId, commentId, message) {
   }
 }
 
+// SEND A MESSENGER TEXT REPLY
+async function sendMessengerReply(pageId, recipientId, message) {
+  const page = connectedPages.get(String(pageId));
+  if (!page || !page.accessToken) {
+    console.error("No Page token available for Messenger reply:", pageId);
+    return false;
+  }
 
+  const url = new URL(
+    `https://graph.facebook.com/${GRAPH_VERSION}/${pageId}/messages`
+  );
+  url.searchParams.set("access_token", page.accessToken);
+
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        recipient: { id: recipientId },
+        messaging_type: "RESPONSE",
+        message: { text: message }
+      })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      console.error("Messenger reply failed:", result);
+      return false;
+    }
+    console.log("MESSENGER REPLY SENT:", result.message_id || "accepted");
+    return true;
+  } catch (error) {
+    console.error("Messenger send request error:", error.message);
+    return false;
+  }
+}
+
+// PROCESS INCOMING MESSENGER MESSAGES
+async function processMessengerEvents(entry) {
+  const pageId = String(entry.id || "");
+  for (const event of entry.messaging || []) {
+    if (!event || event.message?.is_echo || event.message?.is_unsupported) continue;
+    const senderId = String(event.sender?.id || "");
+    const text = String(event.message?.text || "").trim();
+    const messageId = String(event.message?.mid || "");
+
+    if (!pageId || !senderId || !text || senderId === pageId) continue;
+    if (messageId && processedMessages.has(messageId)) continue;
+    if (messageId) processedMessages.add(messageId);
+
+    console.log("INCOMING MESSENGER MESSAGE:", { pageId, senderId, messageId });
+    const page = connectedPages.get(pageId);
+    if (!page) {
+      console.error("No connected token for Messenger Page:", pageId);
+      continue;
+    }
+
+    try {
+      const result = await pool.query(
+        `SELECT keyword, message
+         FROM automation_rules
+         WHERE page_id = $1 AND active = TRUE
+         ORDER BY created_at ASC`,
+        [pageId]
+      );
+      const normalizedText = text.toLocaleLowerCase();
+      const matchedRule = result.rows.find(rule =>
+        normalizedText.includes(String(rule.keyword).toLocaleLowerCase())
+      );
+      if (!matchedRule) {
+        console.log("No active keyword rule matched this Messenger message.");
+        continue;
+      }
+
+      console.log("MESSENGER KEYWORD MATCHED:", matchedRule.keyword);
+      await sendMessengerReply(pageId, senderId, matchedRule.message);
+    } catch (error) {
+      console.error("Messenger automation error:", error.message);
+    }
+  }
+}
+
+// PROCESS FACEBOOK COMMENTS
+async function processWebhook(data) {
+  if (!data || data.object !== "page") {
+    console.log("Webhook received for another object.");
+    return;
+  }
+
+  for (const entry of data.entry || []) {
+    const pageId = String(entry.id || "");
+
+    if (Array.isArray(entry.messaging) && entry.messaging.length) {
+      await processMessengerEvents(entry);
+    }
+
+    for (const change of entry.changes || []) {
+      const value = change.value || {};
+
+      console.log("Processing webhook change:", {
+        field: change.field,
+        item: value.item,
+        verb: value.verb
+      });
+
+      if (change.field !== "feed") continue;
+      if (value.item !== "comment") continue;
+      if (value.verb !== "add") continue;
+
+      const commentId = String(
+        value.comment_id || value.id || ""
+      );
+
+      const commentText = String(value.message || "");
+      const senderId = String(value.from?.id || "");
+
+      if (!pageId || !commentId || !commentText) {
+        console.log("Comment event missing required information.");
+        continue;
+      }
+
+      if (senderId && senderId === pageId) {
+        console.log("Ignoring Page's own comment.");
+        continue;
+      }
+
+      console.log("NEW FACEBOOK COMMENT RECEIVED:", commentId);
+      console.log("Comment text:", commentText);
+
+      if (!connectedPages.has(pageId)) {
+        console.error("No connected token for Page:", pageId);
+        continue;
+      }
+
+      if (
+        processedComments.has(commentId) ||
+        processingComments.has(commentId)
+      ) {
+        console.log("Comment already processed:", commentId);
+        continue;
+      }
+
+      processingComments.add(commentId);
+
+      try {
+        const result = await pool.query(
+          `SELECT id, keyword, message
+           FROM automation_rules
+           WHERE page_id = $1 AND active = TRUE
+           ORDER BY created_at ASC`,
+          [pageId]
+        );
+
+        const normalizedComment = commentText.toLowerCase();
+
+        const matchedRule = result.rows.find(rule =>
+          normalizedComment.includes(rule.keyword.toLowerCase())
+        );
+
+        // If no keyword rule matches, send a default private reply to every
+        // eligible new comment. Override the text with DEFAULT_COMMENT_REPLY.
+        const replyMessage = matchedRule
+          ? matchedRule.message
+          : (process.env.DEFAULT_COMMENT_REPLY ||
+             "Assalamu alaikum! Mun gode da sharhinku. Allah ya saka da alheri. Idan kuna da tambaya, ku turo mana da sako a Messenger.");
+
+        console.log(
+          matchedRule
+            ? "COMMENT KEYWORD MATCHED: " + matchedRule.keyword
+            : "No keyword matched; sending the default comment reply."
+        );
+
+        const sent = await sendPrivateReply(
+          pageId,
+          commentId,
+          replyMessage
+        );
+
+        if (sent) {
+          processedComments.add(commentId);
+          console.log("AUTOMATION COMPLETED:", commentId);
+        } else {
+          console.error("Private reply was not sent:", commentId);
+        }
+
+      } catch (error) {
+        console.error("Comment automation error:", error.message);
+      } finally {
+        processingComments.delete(commentId);
+      }
+    }
+  }
+}
+
+// RECEIVE META WEBHOOK EVENTS
+app.post("/webhook", (req, res) => {
+  console.log("======================================");
+  console.log("META WEBHOOK POST RECEIVED");
+  console.log("Time:", new Date().toISOString());
+  console.log(
+    "Signature header:",
+    Boolean(req.headers["x-hub-signature-256"])
+  );
+  console.log("Raw body received:", Boolean(req.rawBody));
+  console.log("Raw body size:", req.rawBody?.length || 0);
+
+  if (!verifySignature(req)) {
+    console.error("WEBHOOK REJECTED: Signature verification failed.");
+    console.log("Check META_APP_SECRET in Render.");
+    console.log("======================================");
+    return res.sendStatus(403);
+  }
+
+  console.log("WEBHOOK SIGNATURE VALID");
+  console.log("Event object:", req.body?.object);
+  console.log("Number of entries:", req.body?.entry?.length || 0);
+
+  for (const entry of req.body?.entry || []) {
+    console.log(
+      "Webhook Page ID:",
+      String(entry.id || "missing")
+    );
+
+    console.log(
+      "Webhook fields:",
+      (entry.changes || []).map(change => change.field)
+    );
+    console.log(
+      "Messenger events:",
+      Array.isArray(entry.messaging) ? entry.messaging.length : 0
+    );
+  }
+
+  console.log("Webhook accepted. Processing event.");
+  console.log("======================================");
+
+  res.sendStatus(200);
+
+  setImmediate(() => {
+    processWebhook(req.body).catch(error => {
+      console.error("Webhook processing error:", error.message);
+    });
+  });
+});
+
+// ERROR HANDLER
+app.use((err, req, res, next) => {
+  console.error("Server error:", err.message);
+
+  if (res.headersSent) return next(err);
+
+  res.status(500).json({
+    ok: false,
+    error: "Internal server error"
+  });
+});
+
+// START SERVER AFTER DATABASE IS READY
+async function startServer() {
+  try {
+    await initializeDatabase();
+
+    app.listen(PORT, () => {
+      console.log("======================================");
+      console.log(`Commenn Messenger running on port ${PORT}`);
+      console.log("PostgreSQL automation storage is ready.");
+      console.log(
+        process.env.PAGE_ACCESS_TOKEN
+          ? "Page access token is configured."
+          : "WARNING: Page access token is missing."
+      );
+      console.log(
+        process.env.META_APP_SECRET
+          ? "Meta App Secret is configured."
+          : "WARNING: Meta App Secret is missing."
+      );
+      console.log("Webhook endpoint: /webhook");
+      console.log("======================================");
+    });
+
+  } catch (error) {
+    console.error("Could not start Commenn Messenger:", error.message);
+    process.exit(1);
+  }
+}
+
+startServer();
