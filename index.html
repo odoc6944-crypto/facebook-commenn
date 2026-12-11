@@ -248,6 +248,25 @@ async function checkServer(){
   status.className="server-status offline";
  }
 }
+async function loadDashboardStats(){
+ const automationCount=document.getElementById("automationCount");
+ if(!connectedPages.length){
+  automationCount.textContent="0";
+  return;
+ }
+ try{
+  const results=await Promise.all(connectedPages.map(async page=>{
+   const response=await fetch(API_URL+"/api/automations?pageId="+encodeURIComponent(page.id));
+   if(!response.ok) return [];
+   const data=await response.json();
+   return Array.isArray(data.automations)?data.automations:[];
+  }));
+  const activeTotal=results.flat().filter(rule=>rule.active===true).length;
+  automationCount.textContent=String(activeTotal);
+ }catch(error){
+  console.error("Dashboard automation count could not be loaded:",error);
+ }
+}
 async function loadPages(){
  const count=document.getElementById("pageCount");
  const dashboardStatus=document.getElementById("dashboardPageStatus");
@@ -259,6 +278,7 @@ async function loadPages(){
   const data=await r.json();
   connectedPages=Array.isArray(data.pages)?data.pages:[];
   count.textContent=connectedPages.length;
+  await loadDashboardStats();
   if(connectedPages.length){
    dashboardStatus.textContent="Connected";
    dashboardStatus.className="status green";
